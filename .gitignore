@@ -4,3 +4,6 @@ dist/
 .env.*
 .DS_Store
 .devvit/
+
+# art prototypes render here
+proto/**/out/

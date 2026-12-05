@@ -26,7 +26,7 @@ export default defineConfig([
       ecmaVersion: 2023,
       globals: globals.browser,
       parserOptions: {
-        project: ['./tools/tsconfig.shared.json'],
+        project: ['./tools/tsconfig.shared.json', './tools/tsconfig.test.json'],
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -77,5 +77,10 @@ export default defineConfig([
     },
     plugins: { js },
     extends: ['js/recommended'],
+  },
+  {
+    // node:test's test() returns a promise the runner already tracks.
+    files: ['**/*.test.ts'],
+    rules: { '@typescript-eslint/no-floating-promises': 'off' },
   },
 ]);
