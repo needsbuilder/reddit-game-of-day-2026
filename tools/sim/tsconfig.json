@@ -1,0 +1,15 @@
+{
+  // Type-checks the simulator on its own: npx tsc -p tools/sim/tsconfig.json
+  // It is not part of `npm run test:types` (the root build only covers src/).
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": false,
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "rootDir": "../.."
+  },
+  "include": ["./**/*.ts"]
+}
