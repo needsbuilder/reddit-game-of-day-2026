@@ -1,0 +1,2230 @@
+/* Probably Edible: the counter and the register.
+   One page of a mushroom book, a plate on a shop counter, a signed register.
+
+   Ported to React by someone else: every block below is one component, named
+   as its root class. Colours and type sizes come only from the tokens in 1.
+
+   Contents
+    1. Tokens            8. Margin note         15. Field-guide page (cracked)
+    2. Fonts and base    9. Docket (selected)   16. The Log (register)
+    3. Marks            10. Chewing             17. Counter (action bar)
+    4. Buttons          11. Lived               18. Feed card
+    5. Book shell       12. Died                19. Wide layout (desktop modal)
+    6. Masthead         13. Call it form        20. Short screens
+    7. Plate and hand   14. End card            21. Motion
+*/
+
+/* ---------- 1. Tokens ---------- */
+
+:root {
+  /* paper */
+  --paper: #f1e7d1; /* the page */
+  --stock: #f9f2e1; /* a lighter stock: tags, forms, cards, the china plate */
+  /* ink */
+  --ink: #2b1f16; /* print and handwriting */
+  --ink-soft: #5a4636; /* secondary print, engraved lines */
+  --rule: #8f775a; /* ruled lines */
+  --rule-faint: #cdbb97; /* lines between register entries */
+  /* the one accent: death, and the one primary button */
+  --vermilion: #b3301b;
+  /* the only green: the survival tick */
+  --pen-green: #2c6a43;
+  /* stamp pad and mourning borders */
+  --stamp-black: #17130f;
+
+  --font-print: 'IM Fell English', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --font-caps: 'IM Fell English SC', 'IM Fell English', Georgia, serif;
+  --font-hand: 'La Belle Aurore', 'Bradley Hand', 'Segoe Script', cursive;
+
+  /* type scale: print never under 15px, handwriting never under 17px */
+  --fs-display: 36px; /* feed title, the rule on a field-guide page */
+  --fs-title: 26px; /* fate on the end card */
+  --fs-lead: 20px; /* buttons, survival line, form sentence */
+  --fs-body: 17px;
+  --fs-small: 15px;
+  --fs-hand-large: 34px; /* points won */
+  --fs-hand: 22px; /* signatures, notes */
+  --fs-hand-small: 19px; /* remarks in the register */
+
+  --gutter: 16px;
+  --tap: 44px;
+  --specimen-h: clamp(100px, min(19vh, 36vw), 168px); /* height of a drawing on the plate */
+}
+
+/* ---------- 2. Fonts and base ---------- */
+
+@font-face {
+  font-family: 'IM Fell English';
+  src: url('../_shared/fell-regular.woff2') format('woff2');
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'IM Fell English';
+  src: url('../_shared/fell-italic.woff2') format('woff2');
+  font-style: italic;
+  font-display: block;
+}
+@font-face {
+  font-family: 'IM Fell English SC';
+  src: url('../_shared/fell-sc.woff2') format('woff2');
+  font-display: block;
+}
+@font-face {
+  font-family: 'La Belle Aurore';
+  src: url('../_shared/aurore.woff2') format('woff2');
+  font-display: block;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background-color: var(--paper);
+  /* laid paper: fine wire lines and the odd chain line, barely there */
+  background-image:
+    repeating-linear-gradient(0deg, rgba(110, 84, 48, 0.045) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(110, 84, 48, 0.05) 0 1px, transparent 1px 88px);
+  color: var(--ink);
+  font-family: var(--font-print);
+  font-size: var(--fs-body);
+  line-height: 1.3;
+  overflow: hidden;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1,
+h2,
+p,
+ul,
+ol,
+dl,
+dd,
+figure {
+  margin: 0;
+  padding: 0;
+}
+
+h1,
+h2 {
+  font-weight: normal;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border-radius: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+img {
+  display: block;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#app {
+  height: 100%;
+}
+
+.sprite {
+  position: absolute;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* small capitals, as cut: used for labels where an app would shout */
+.caps {
+  font-family: var(--font-caps);
+  letter-spacing: 0.01em;
+}
+
+/* anything a person wrote */
+.hand {
+  font-family: var(--font-hand);
+  font-size: var(--fs-hand);
+  line-height: 1.2;
+}
+
+/* the word that goes with a death */
+.dead-word {
+  color: var(--vermilion);
+}
+
+.tally {
+  font-size: var(--fs-body);
+}
+
+/* ---------- 3. Marks: the tick, the cross, the pen ring, pay dots ---------- */
+
+.mark {
+  display: inline-block;
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -0.2em;
+}
+
+.mark--lived {
+  fill: var(--pen-green);
+}
+
+.mark--died {
+  fill: var(--stamp-black);
+  transform: rotate(-7deg);
+}
+
+/* the loop a pen makes round whatever the reader has chosen */
+.pen-ring {
+  position: absolute;
+  inset: -7px -9px;
+  width: calc(100% + 18px);
+  height: calc(100% + 14px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pen-ring path {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.dots {
+  display: inline-flex;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.dots__dot {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--ink-soft);
+  border-radius: 50%;
+}
+
+.dots__dot--inked {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+/* ---------- 4. Buttons: printed labels, not app buttons ---------- */
+
+.button {
+  position: relative;
+  min-height: 50px;
+  padding: 4px 16px 6px;
+  border: 1px solid var(--ink);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-print);
+  font-size: var(--fs-lead);
+  line-height: 1.1;
+}
+
+/* the second, inner rule of a printed label */
+.button::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.button--primary {
+  background: var(--vermilion);
+  border-color: var(--vermilion);
+  color: var(--stock);
+}
+
+.button:disabled {
+  border-style: dashed;
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-soft);
+}
+
+.button:disabled::after {
+  display: none;
+}
+
+.button:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+/* a quiet action written as a line of print */
+.link-button {
+  min-height: var(--tap);
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  font-size: var(--fs-body);
+  font-style: italic;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+/* ---------- 5. Book shell ---------- */
+
+.book {
+  height: 100%;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'masthead'
+    'stage'
+    'register'
+    'counter';
+}
+
+.stage {
+  grid-area: stage;
+  min-height: 0;
+  padding: 0 12px 10px;
+}
+
+/* the form, the end card and the field-guide page take the whole page on a phone */
+.book--stage-only {
+  grid-template-rows: auto minmax(0, 1fr) 0 auto;
+}
+
+.book--stage-only .stage {
+  overflow-y: auto;
+}
+
+.book--stage-only .register {
+  display: none;
+}
+
+/* on a tall phone the form leaves room for the Log beneath it */
+@media (min-height: 780px) {
+  .book--form {
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+
+  .book--form .register {
+    display: flex;
+  }
+}
+
+/* ---------- 6. Masthead: a running head, the day's form, the tally ---------- */
+
+.masthead {
+  grid-area: masthead;
+  padding: 8px var(--gutter) 4px;
+}
+
+.masthead__running {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-small);
+}
+
+.masthead__title {
+  font-size: var(--fs-body);
+  font-style: italic;
+}
+
+.masthead__form {
+  margin-top: 5px;
+  font-size: 16px;
+  font-style: italic;
+}
+
+/* ---------- 7. Plate and hand ---------- */
+
+.plate {
+  position: relative;
+  padding-top: 4px;
+}
+
+.dish {
+  position: absolute;
+  left: 0;
+  top: calc(4px + var(--specimen-h) - 30px);
+  width: 100%;
+  height: 60px;
+  overflow: visible;
+}
+
+.dish__rim {
+  fill: var(--stock);
+  stroke: var(--ink-soft);
+  stroke-width: 1.3;
+  vector-effect: non-scaling-stroke;
+}
+
+.dish__well,
+.dish__edge {
+  fill: none;
+  stroke: var(--rule);
+  stroke-width: 0.9;
+  vector-effect: non-scaling-stroke;
+}
+
+.plate__hand {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* a gentle arc, as things sit on a round plate */
+.plate__place:nth-child(1),
+.plate__place:nth-child(5) {
+  transform: translateY(-5px);
+}
+
+.plate__place:nth-child(3) {
+  transform: translateY(3px);
+}
+
+.specimen {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 0 6px;
+  border: 0;
+  background: none;
+}
+
+.specimen__figure {
+  position: relative;
+  flex: none;
+  height: var(--specimen-h);
+  width: calc(var(--specimen-h) * 5 / 6);
+  pointer-events: none;
+  transition: transform 160ms ease-out;
+}
+
+.specimen__drawing {
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: multiply;
+  transition: opacity 160ms ease-out;
+}
+
+.specimen__string {
+  width: 1px;
+  height: 30px;
+  margin-top: -3px;
+  background: var(--ink-soft);
+  transform: rotate(4deg);
+  transform-origin: top;
+}
+
+.tag {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  height: 26px;
+  padding: 3px 5px 0;
+  border: 1px solid var(--ink-soft);
+  background: var(--stock);
+}
+
+/* the eyelet the string goes through */
+.tag::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: calc(50% - 5px);
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--ink-soft);
+  border-radius: 50%;
+  background: var(--paper);
+}
+
+.specimen--chosen .specimen__figure {
+  transform: translateY(-10px);
+}
+
+.plate:has(.specimen--chosen) .specimen:not(.specimen--chosen) .specimen__drawing {
+  opacity: 0.5;
+}
+
+.specimen--eaten .specimen__drawing {
+  opacity: 0.3;
+}
+
+.specimen--eaten .tag,
+.specimen--killed .tag {
+  opacity: 0.5;
+}
+
+.specimen__verdict {
+  position: absolute;
+  left: 50%;
+  top: 30%;
+  width: 40px;
+  height: 40px;
+  margin-left: -20px;
+}
+
+.specimen--killed .specimen__verdict {
+  top: 14%;
+  width: 84px;
+  height: 84px;
+  margin-left: -42px;
+}
+
+/* ---------- 8. Margin note (first visit only) ---------- */
+
+.margin-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 340px;
+  margin: 10px 0 0 22px;
+  transform: rotate(-1.5deg);
+}
+
+.margin-note__arrow {
+  flex: none;
+  width: 46px;
+  height: 43px;
+  margin-top: -8px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.margin-note .hand {
+  font-size: 24px;
+}
+
+/* between bites: where the sitting stands */
+.sitting-note {
+  margin: 12px 0 0 8px;
+  font-size: var(--fs-body);
+  font-style: italic;
+}
+
+.sitting-note .hand {
+  font-style: normal;
+}
+
+/* ---------- 9. Docket: the chosen tag, turned over and read ---------- */
+
+.docket {
+  position: relative;
+  margin-top: 13px;
+  padding: 9px 12px 2px;
+  border: 1px solid var(--ink-soft);
+  background: var(--stock);
+}
+
+/* its eyelet sits under the chosen mushroom, --place is 0..4 */
+.docket::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: calc((var(--place) + 0.5) * 20% - 4px);
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--ink-soft);
+  border-radius: 50%;
+  background: var(--paper);
+}
+
+.docket::after {
+  content: '';
+  position: absolute;
+  top: -16px;
+  left: calc((var(--place) + 0.5) * 20%);
+  width: 1px;
+  height: 14px;
+  background: var(--ink-soft);
+}
+
+.docket__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.docket__name {
+  font-size: var(--fs-body);
+  line-height: 1.25;
+}
+
+.docket__pay {
+  flex: none;
+  padding-top: 1px;
+  text-align: right;
+  font-size: var(--fs-small);
+  font-style: italic;
+  line-height: 1.2;
+}
+
+.docket__pay-words {
+  display: block;
+}
+
+.docket__ask {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.docket__stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 18px;
+}
+
+.stat {
+  position: relative;
+  width: 100%;
+  min-height: var(--tap);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'label marks'
+    'count count';
+  align-content: center;
+  padding: 3px 0 4px;
+  border: 0;
+  border-top: 1px dotted var(--rule);
+  background: none;
+  text-align: left;
+}
+
+.docket__stats li:nth-child(-n + 2) .stat {
+  border-top: 0;
+}
+
+.stat__label {
+  grid-area: label;
+  font-size: 16px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.stat__marks {
+  grid-area: marks;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.stat__marks {
+  overflow: hidden;
+}
+
+.stat__mark {
+  width: 13px;
+  height: 13px;
+}
+
+/* a long tally is written smaller */
+.stat__marks--many {
+  gap: 0;
+}
+
+.stat__marks--many .stat__mark {
+  width: 10px;
+  height: 10px;
+}
+
+.stat__count {
+  grid-area: count;
+  font-size: var(--fs-small);
+  font-style: italic;
+  line-height: 1.2;
+  color: var(--ink-soft);
+}
+
+.stat .pen-ring {
+  inset: -1px -7px;
+  width: calc(100% + 14px);
+  height: calc(100% + 2px);
+}
+
+/* ---------- 10. Chewing ---------- */
+
+.specimen--chewing .specimen__figure {
+  transform: translateY(-12px);
+}
+
+/* A bite is a round hole in the drawing, taken out of the edge of the cap.
+   --cap-* say where the cap is (set per specimen); --bite-* are the radii. */
+@property --bite-1 {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --bite-2 {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --bite-3 {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.specimen--chewing .specimen__drawing {
+  --bite: calc(var(--specimen-h) * 0.1);
+  --bite-1: var(--bite);
+  --bite-2: var(--bite);
+  --bite-3: calc(var(--bite) * 1.25);
+  -webkit-mask-image:
+    radial-gradient(circle var(--bite-1) at calc(var(--cap-x) + var(--cap-rx) * 0.8) calc(var(--cap-y) - var(--cap-ry) * 0.55), transparent 96%, #000 100%),
+    radial-gradient(circle var(--bite-2) at calc(var(--cap-x) + var(--cap-rx) * 0.3) calc(var(--cap-y) - var(--cap-ry) * 0.95), transparent 96%, #000 100%),
+    radial-gradient(circle var(--bite-3) at calc(var(--cap-x) + var(--cap-rx) * 0.62) calc(var(--cap-y) - var(--cap-ry) * 0.1), transparent 96%, #000 100%);
+  mask-image:
+    radial-gradient(circle var(--bite-1) at calc(var(--cap-x) + var(--cap-rx) * 0.8) calc(var(--cap-y) - var(--cap-ry) * 0.55), transparent 96%, #000 100%),
+    radial-gradient(circle var(--bite-2) at calc(var(--cap-x) + var(--cap-rx) * 0.3) calc(var(--cap-y) - var(--cap-ry) * 0.95), transparent 96%, #000 100%),
+    radial-gradient(circle var(--bite-3) at calc(var(--cap-x) + var(--cap-rx) * 0.62) calc(var(--cap-y) - var(--cap-ry) * 0.1), transparent 96%, #000 100%);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+.chewing {
+  margin-top: 26px;
+  text-align: center;
+}
+
+.chewing__word {
+  font-size: var(--fs-title);
+  font-style: italic;
+}
+
+.chewing__dots i {
+  font-style: normal;
+}
+
+.chewing__line {
+  display: block;
+  width: min(300px, 80%);
+  height: 12px;
+  margin: 6px auto 0;
+}
+
+.chewing__line path {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* ---------- 11. Lived: the tick, the points, a civil word, the shop bell ---------- */
+
+.verdict--lived {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  margin-top: 16px;
+  padding: 12px 2px;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.verdict__tick {
+  width: 70px;
+  height: 70px;
+  fill: var(--pen-green);
+}
+
+.verdict__tick-stroke {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+.verdict__fate {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: var(--fs-lead);
+}
+
+.verdict__points {
+  font-size: var(--fs-hand-large);
+  line-height: 1;
+}
+
+.verdict__line {
+  margin-top: 2px;
+  font-size: var(--fs-lead);
+  font-style: italic;
+  line-height: 1.2;
+}
+
+.verdict__bank {
+  margin-top: 6px;
+  font-size: 16px;
+  color: var(--ink-soft);
+}
+
+.verdict__bell {
+  align-self: start;
+  width: 42px;
+  height: 42px;
+  color: var(--ink-soft);
+  transform-origin: 12% 10%;
+}
+
+/* ---------- 12. Died: mourning stationery ---------- */
+
+.mourning {
+  position: relative;
+  max-width: 430px;
+  margin: 14px auto 0;
+  padding: 16px 20px 16px;
+  border: 7px solid var(--stamp-black);
+  background: var(--stock);
+  text-align: center;
+}
+
+/* the thin second line inside a mourning border */
+.mourning::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--stamp-black);
+  pointer-events: none;
+}
+
+.mourning__urn {
+  display: block;
+  width: 42px;
+  height: 47px;
+  margin: 0 auto;
+  color: var(--stamp-black);
+}
+
+.mourning__epitaph {
+  margin-top: 8px;
+  font-size: 23px;
+  font-style: italic;
+  line-height: 1.2;
+}
+
+.mourning__who {
+  display: block;
+  font-family: var(--font-caps);
+  font-style: normal;
+  font-size: 21px;
+}
+
+.mourning__cause {
+  margin-top: 8px;
+  font-size: 16px;
+}
+
+.mourning__thanks {
+  margin-top: 4px;
+  font-size: 16px;
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+/* ---------- 13. Call it: a printed form, filled in by hand ---------- */
+
+.form {
+  position: relative;
+  margin-top: 6px;
+  padding: 10px 14px 14px;
+  border: 1px solid var(--ink-soft);
+  background: var(--stock);
+}
+
+.form__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding-bottom: 4px;
+  border-bottom: 3px double var(--rule);
+}
+
+.form__title {
+  font-family: var(--font-caps);
+  font-size: var(--fs-lead);
+}
+
+.form__terms {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.form__sentence {
+  margin-top: 2px;
+  font-size: 19px;
+  line-height: 2.3;
+}
+
+.form__signed {
+  padding: 0 2px;
+  text-decoration: underline dotted var(--ink-soft) 1px;
+  text-underline-offset: 7px;
+}
+
+.blank {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 128px;
+  min-height: var(--tap);
+  padding: 0 8px 1px;
+  border: 0;
+  border-bottom: 1px dotted var(--ink);
+  background: none;
+  vertical-align: -5px;
+  line-height: 1;
+}
+
+.blank .hand {
+  font-size: 25px;
+  line-height: 1.1;
+}
+
+.blank--active {
+  border-bottom: 2px solid var(--ink);
+}
+
+/* a pen caret under the blank being filled */
+.blank--active::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 6px);
+  bottom: -11px;
+  width: 11px;
+  height: 11px;
+  border-left: 1.5px solid var(--ink);
+  border-top: 1.5px solid var(--ink);
+  transform: rotate(45deg) skew(8deg, 8deg);
+}
+
+.clerk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 86px;
+  margin-top: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.clerk__ruling {
+  display: block;
+  font-family: var(--font-caps);
+  font-size: var(--fs-body);
+}
+
+.clerk__said {
+  display: block;
+  font-size: 24px;
+  line-height: 1.25;
+}
+
+.clerk__ref {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.clerk__exhibit {
+  position: relative;
+  flex: none;
+  width: 58px;
+  height: 70px;
+}
+
+.clerk__drawing {
+  width: 58px;
+  height: 70px;
+  mix-blend-mode: multiply;
+}
+
+.clerk__mark {
+  position: absolute;
+  right: -2px;
+  top: 4px;
+  width: 24px;
+  height: 24px;
+}
+
+.tray {
+  margin-top: 10px;
+}
+
+.tray__label {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+/* index tabs along the top of the slip tray */
+.tray__traits {
+  display: flex;
+  border-bottom: 1px solid var(--ink-soft);
+}
+
+.tray__trait {
+  flex: 1 1 auto;
+  min-height: var(--tap);
+  margin-bottom: -1px;
+  min-width: var(--tap);
+  padding: 0 3px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--ink-soft);
+  background: none;
+  font-size: 16px;
+  font-style: italic;
+}
+
+.tray__trait[aria-selected='true'] {
+  border-color: var(--ink-soft);
+  border-bottom-color: var(--paper);
+  background: var(--paper);
+}
+
+.tray__trait--taken {
+  color: var(--ink-soft);
+  text-decoration: line-through;
+}
+
+/* two rows of slips: how it is put, then which value */
+.tray__chips {
+  display: flex;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.tray__chips--put {
+  padding-top: 12px;
+}
+
+.chip {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: 2px 2px 4px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  font-size: 16px;
+  line-height: 1.1;
+}
+
+.chip .pen-ring {
+  inset: -4px -3px;
+  width: calc(100% + 6px);
+  height: calc(100% + 8px);
+}
+
+/* ---------- 14. End card: the account, rendered ---------- */
+
+.account {
+  max-width: 460px;
+  margin: 6px auto 0;
+  padding: 12px 16px 6px;
+  border: 1px solid var(--ink-soft);
+  background: var(--stock);
+}
+
+.account__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding-bottom: 4px;
+  border-bottom: 3px double var(--rule);
+}
+
+.account__to {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.account__fate {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 8px;
+  font-size: var(--fs-display);
+  line-height: 1;
+}
+
+.account__stamp {
+  width: 46px;
+  height: 46px;
+}
+
+.account__item {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 8px;
+  padding: 2px 0 4px;
+  border-bottom: 1px dotted var(--rule);
+}
+
+.account__item--call {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-left: 42px;
+}
+
+.account__drawing {
+  width: 34px;
+  height: 41px;
+  mix-blend-mode: multiply;
+}
+
+.account__amount {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.account__mark {
+  width: 18px;
+  height: 18px;
+}
+
+.ledger {
+  margin-top: 10px;
+}
+
+.ledger__row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding: 5px 0;
+}
+
+/* dotted leaders, as in a bill or a table of contents */
+.ledger__row dt {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+}
+
+.ledger__row dt::after {
+  content: '';
+  flex: 1;
+  min-width: 16px;
+  margin: 0 6px;
+  border-bottom: 1px dotted var(--rule);
+}
+
+.ledger__row dd {
+  text-align: right;
+}
+
+/* the amounts are written in by hand, as on any bill */
+.ledger__written {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.account__patch {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dotted var(--rule);
+  font-style: italic;
+}
+
+.account__share {
+  margin-top: 6px;
+  border-top: 1px solid var(--rule);
+  text-align: right;
+}
+
+/* the small print at the foot of the book */
+.colophon {
+  max-width: 460px;
+  margin: 12px auto 0;
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+/* ---------- 15. Field-guide page of a cracked flush ---------- */
+
+.guide {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 4px 4px 0;
+}
+
+.guide__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding-bottom: 4px;
+  border-bottom: 3px double var(--rule);
+}
+
+.guide__page {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.guide__rule {
+  margin-top: 14px;
+  font-size: var(--fs-display);
+  font-style: italic;
+  line-height: 1.12;
+}
+
+.guide__record {
+  margin-top: 8px;
+  font-size: var(--fs-lead);
+}
+
+.guide__plates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 16px;
+  margin-top: 6px;
+}
+
+.guide__fig {
+  text-align: center;
+}
+
+.guide__specimen {
+  position: relative;
+  display: block;
+  width: 125px;
+  height: 150px;
+  margin: 0 auto;
+}
+
+.guide__drawing {
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: multiply;
+}
+
+.guide__mark {
+  position: absolute;
+  right: 4px;
+  top: 30%;
+  width: 40px;
+  height: 40px;
+}
+
+.guide__verdict {
+  display: block;
+}
+
+.guide__fig figcaption {
+  padding-top: 2px;
+  border-top: 1px solid var(--rule);
+  font-size: 16px;
+  font-style: italic;
+}
+
+.honours {
+  grid-column: 1 / -1;
+  margin-top: 10px;
+}
+
+.honours__one {
+  padding: 6px 0;
+  border-top: 1px solid var(--rule-faint);
+}
+
+.honours__one dt {
+  font-size: var(--fs-body);
+}
+
+.honours__one dd {
+  font-size: 16px;
+}
+
+.sprouting {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 3px double var(--rule);
+}
+
+/* the next flush coming up: the same drawings, mostly still underground */
+.sprouting__ground {
+  position: relative;
+  flex: none;
+  width: 132px;
+  height: 60px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--ink-soft);
+}
+
+.sprouting__sprout {
+  position: absolute;
+  top: 0;
+  width: 100px;
+  height: 120px;
+}
+
+.sprouting__sprout--1 {
+  left: -26px;
+  top: 14px;
+}
+
+.sprouting__sprout--2 {
+  left: 16px;
+  top: 2px;
+}
+
+.sprouting__sprout--3 {
+  left: 58px;
+  top: 22px;
+}
+
+.sprouting__drawing {
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: multiply;
+}
+
+.sprouting__words {
+  font-size: 16px;
+  font-style: italic;
+}
+
+.sprouting__lead {
+  display: block;
+  font-family: var(--font-caps);
+  font-size: var(--fs-body);
+  font-style: normal;
+}
+
+/* ---------- 16. The Log: a signed register with a fate column ---------- */
+
+.register {
+  grid-area: register;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--gutter);
+  border-top: 3px double var(--rule);
+}
+
+.register__title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding-top: 5px;
+}
+
+.register__title {
+  font-size: 22px;
+  line-height: 1.1;
+}
+
+.register__sub {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+  text-align: right;
+}
+
+.register__sub--found {
+  font-size: 16px;
+  color: var(--ink);
+}
+
+/* a thumb index: search the Log by trait */
+.index {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  border-bottom: 1px solid var(--rule);
+}
+
+.index__tab,
+.index__back {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  font-size: 16px;
+  font-style: italic;
+  white-space: nowrap;
+}
+
+.index__back {
+  flex: none;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.index__trait {
+  flex: none;
+  padding-right: 4px;
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.index--values .index__tab {
+  flex: none;
+  padding: 0 12px;
+}
+
+.index__tab .pen-ring {
+  inset: 6px 0;
+  width: 100%;
+  height: calc(100% - 12px);
+}
+
+.register__columns {
+  display: none;
+}
+
+.register__entries {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.register__entries::-webkit-scrollbar {
+  display: none;
+}
+
+.entry {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'drawing who fate'
+    'drawing ate ate'
+    'drawing remark remark'
+    'drawing bio bio';
+  column-gap: 8px;
+  padding: 5px 0 6px;
+  border-bottom: 1px solid var(--rule-faint);
+}
+
+.entry--call {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'who fate'
+    'ate ate';
+  padding-left: 52px;
+}
+
+.entry__drawing {
+  grid-area: drawing;
+  width: 44px;
+  height: 53px;
+  mix-blend-mode: multiply;
+}
+
+.entry__who {
+  grid-area: who;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.signature {
+  font-size: var(--fs-hand);
+}
+
+/* an old-timer's name opens a line about them */
+.entry__oldtimer {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  line-height: inherit;
+}
+
+/* the tap target reaches past the line of writing, to 44px */
+.entry__oldtimer::after {
+  content: '';
+  position: absolute;
+  inset: -9px -6px;
+}
+
+.entry__bio {
+  grid-area: bio;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px dotted var(--rule);
+  font-size: var(--fs-small);
+  font-style: italic;
+  line-height: 1.3;
+  color: var(--ink-soft);
+}
+
+.entry__deaths {
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.entry__rank {
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.entry__fate {
+  grid-area: fate;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.fate-word {
+  font-size: 16px;
+  font-style: italic;
+}
+
+.entry__mark {
+  align-self: center;
+  width: 20px;
+  height: 20px;
+}
+
+.entry__pay {
+  min-width: 26px;
+  text-align: right;
+}
+
+.entry__ate {
+  grid-area: ate;
+  font-size: var(--fs-small);
+  line-height: 1.3;
+}
+
+.entry__remark {
+  grid-area: remark;
+  font-size: var(--fs-hand-small);
+  line-height: 1.25;
+}
+
+/* a wrong call stays in the Log, struck through */
+.struck {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+/* the trait being searched for, underlined in each entry */
+.found {
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+.register__foot {
+  padding: 4px 0 12px;
+  font-size: var(--fs-small);
+  font-style: italic;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+/* ---------- 17. Counter: the action bar ---------- */
+
+.counter {
+  grid-area: counter;
+  display: flex;
+  gap: 10px;
+  padding: 8px var(--gutter) max(10px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--ink-soft);
+}
+
+.counter .button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.counter .button--primary {
+  flex-grow: 1.7;
+}
+
+/* ---------- 18. Feed card: 512px tall, no scroll, everything in the top 440 ---------- */
+
+.feed {
+  position: relative;
+  height: 100%;
+  max-height: 512px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto auto minmax(0, 1fr);
+  grid-template-areas:
+    'running'
+    'head'
+    'shelf'
+    'news'
+    'forage'
+    'small';
+  padding: 10px var(--gutter) 8px;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.feed__head {
+  grid-area: head;
+}
+
+.feed__running {
+  grid-area: running;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 16px;
+}
+
+.feed__running span:last-child {
+  font-style: italic;
+}
+
+.feed__title {
+  margin-top: 8px;
+  font-size: var(--fs-display);
+  line-height: 1;
+}
+
+.feed__form {
+  margin-top: 6px;
+  font-size: 16px;
+  font-style: italic;
+  line-height: 1.25;
+}
+
+/* three specimens standing on the edge of a shelf */
+.feed__shelf {
+  grid-area: shelf;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: center;
+  margin-top: 2px;
+  border-bottom: 3px double var(--rule);
+}
+
+.feed__shelf li {
+  position: relative;
+}
+
+.feed__specimen {
+  height: 152px;
+  width: auto;
+  aspect-ratio: 5 / 6;
+  margin: 0 -8px -1px;
+  mix-blend-mode: multiply;
+}
+
+.feed__verdict {
+  position: absolute;
+  right: 4px;
+  top: 34%;
+  width: 40px;
+  height: 40px;
+}
+
+.feed__news {
+  grid-area: news;
+  margin-top: 8px;
+}
+
+.feed__lately {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.feed__lately-label {
+  font-size: 16px;
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+.fates {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.fates__one .mark {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.feed .tally {
+  margin-top: 3px;
+  font-size: 18px;
+}
+
+.feed__forage {
+  grid-area: forage;
+  width: 100%;
+  margin-top: 9px;
+}
+
+.feed__small {
+  grid-area: small;
+  align-self: end;
+  font-size: var(--fs-small);
+  font-style: italic;
+  line-height: 1.25;
+  color: var(--ink-soft);
+}
+
+.feed__today {
+  font-size: var(--fs-body);
+}
+
+@media (max-width: 340px) {
+  .feed__specimen {
+    height: 138px;
+  }
+}
+
+/* a wide card: words on the left, the shelf on the right */
+@media (min-width: 600px) {
+  .feed {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    grid-template-rows: auto auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'running running'
+      'head shelf'
+      'news shelf'
+      'forage shelf'
+      'small small';
+    column-gap: 32px;
+    padding: 18px 28px 10px;
+  }
+
+  .feed__title {
+    margin-top: 16px;
+    font-size: 48px;
+  }
+
+  .feed__form {
+    margin-top: 10px;
+    font-size: 19px;
+  }
+
+  .feed__shelf {
+    align-self: end;
+    align-items: end;
+  }
+
+  .feed__specimen {
+    height: clamp(170px, 27vw, 250px);
+    margin: 0 -24px -1px;
+  }
+
+  .feed__news {
+    margin-top: 22px;
+  }
+
+  .feed__forage {
+    margin-top: 16px;
+    max-width: 280px;
+  }
+}
+
+/* ---------- 19. Wide layout: the desktop modal, plate left and Log right ---------- */
+
+@media (min-width: 760px) {
+  :root {
+    --specimen-h: clamp(120px, 24vh, 180px);
+  }
+
+  .book,
+  .book--stage-only {
+    grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'masthead register'
+      'stage register'
+      'counter register';
+  }
+
+  .book--stage-only .register {
+    display: flex;
+  }
+
+  .masthead {
+    padding: 12px 24px 4px;
+  }
+
+  .stage {
+    padding: 0 20px 10px;
+    overflow-y: auto;
+  }
+
+  .counter {
+    padding: 10px 24px 14px;
+  }
+
+  .register {
+    padding: 8px 20px 0;
+    border-top: 0;
+    border-left: 3px double var(--rule);
+  }
+
+  .mourning {
+    padding: 12px 20px 14px;
+  }
+
+  /* the field-guide page: figures left, honours beside them */
+  .guide {
+    max-width: none;
+  }
+
+  .guide__rule {
+    margin-top: 10px;
+    font-size: 32px;
+  }
+
+  .guide__plates {
+    grid-template-columns: 104px 104px minmax(0, 1fr);
+    align-items: end;
+    margin-top: 10px;
+  }
+
+  .guide__specimen {
+    width: 100px;
+    height: 120px;
+  }
+
+  .guide__mark {
+    right: -8px;
+    width: 34px;
+    height: 34px;
+  }
+
+  .guide__fig figcaption {
+    font-size: var(--fs-small);
+  }
+
+  .honours {
+    grid-column: 3;
+    grid-row: 1;
+    margin-top: 0;
+  }
+
+  .register__columns {
+    display: flex;
+    justify-content: space-between;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--rule);
+    font-family: var(--font-caps);
+    font-size: var(--fs-small);
+    color: var(--ink-soft);
+  }
+}
+
+/* ---------- 20. Short screens (a 640px-tall phone) ---------- */
+
+@media (max-height: 700px) and (max-width: 759px) {
+  .masthead {
+    padding-top: 6px;
+  }
+
+  .specimen__string {
+    height: 24px;
+  }
+
+  .counter {
+    padding-top: 6px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .counter .button {
+    min-height: 46px;
+  }
+
+  /* with a docket or a mourning card on the page the Log is only a strip:
+     its index gives way (the docket's own lines search the Log instead) */
+  .book--selected .index,
+  .book--died .index,
+  .book--selected .register__sub,
+  .book--died .register__sub {
+    display: none;
+  }
+
+  .docket {
+    padding-top: 7px;
+  }
+
+  .form {
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+
+  .form__sentence {
+    line-height: 2.1;
+  }
+
+  .clerk {
+    min-height: 72px;
+    margin-top: 8px;
+    padding: 6px 0;
+  }
+
+  .tray {
+    margin-top: 6px;
+  }
+
+  .docket__ask {
+    margin-top: 4px;
+  }
+
+  .mourning {
+    margin-top: 10px;
+    padding: 10px 14px 12px;
+    border-width: 6px;
+  }
+
+  .mourning__urn {
+    width: 32px;
+    height: 36px;
+  }
+
+  .mourning__epitaph {
+    margin-top: 4px;
+    font-size: 21px;
+  }
+
+  .mourning__cause {
+    margin-top: 4px;
+  }
+
+  .guide__rule {
+    margin-top: 8px;
+    font-size: 30px;
+  }
+
+  .guide__record {
+    margin-top: 4px;
+  }
+
+  .guide__specimen {
+    width: 65px;
+    height: 78px;
+  }
+
+  .guide__mark {
+    right: -30px;
+    top: 24%;
+    width: 30px;
+    height: 30px;
+  }
+
+  .guide__verdict {
+    display: inline;
+  }
+
+  .guide__verdict::before {
+    content: ': ';
+    color: var(--ink);
+  }
+
+  .colophon {
+    display: none;
+  }
+
+  .guide__page {
+    display: none;
+  }
+
+  .honours {
+    margin-top: 6px;
+  }
+
+  .honours__one {
+    padding: 3px 0;
+  }
+
+  .honours__one dt,
+  .honours__one dd {
+    display: inline;
+  }
+
+  .sprouting {
+    margin-top: 2px;
+    padding-top: 4px;
+  }
+
+  .sprouting__ground {
+    height: 48px;
+  }
+}
+
+/* ---------- 21. Motion ---------- */
+
+@keyframes pen-draw {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes stamp-down {
+  0% {
+    opacity: 0;
+    transform: rotate(-7deg) scale(1.9);
+  }
+  70% {
+    opacity: 1;
+    transform: rotate(-7deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-7deg) scale(1);
+  }
+}
+
+@keyframes card-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bell-ring {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  20% {
+    transform: rotate(14deg);
+  }
+  45% {
+    transform: rotate(-10deg);
+  }
+  70% {
+    transform: rotate(6deg);
+  }
+  88% {
+    transform: rotate(-3deg);
+  }
+}
+
+@keyframes sprout {
+  from {
+    translate: 0 26px;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+/* Choosing: the loop is drawn round the tag. The loop keeps an even line at
+   any size (non-scaling-stroke), so its dashes are measured in screen pixels:
+   --ring-len must be at least the length of the loop as drawn. */
+@keyframes ring-draw {
+  from {
+    stroke-dashoffset: var(--ring-len);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.pen-ring {
+  --ring-len: 240;
+}
+
+.stat .pen-ring {
+  --ring-len: 700;
+}
+
+.chip .pen-ring {
+  --ring-len: 1100;
+}
+
+.pen-ring path {
+  stroke-dasharray: var(--ring-len);
+  animation: ring-draw 300ms ease-out both;
+}
+
+/* chewing: three bites, and a pen line that takes the two seconds */
+@keyframes chew {
+  0%,
+  17% {
+    --bite-1: 0px;
+    --bite-2: 0px;
+    --bite-3: 0px;
+  }
+  18%,
+  47% {
+    --bite-1: var(--bite);
+    --bite-2: 0px;
+    --bite-3: 0px;
+  }
+  48%,
+  77% {
+    --bite-1: var(--bite);
+    --bite-2: var(--bite);
+    --bite-3: 0px;
+  }
+  78%,
+  100% {
+    --bite-1: var(--bite);
+    --bite-2: var(--bite);
+    --bite-3: calc(var(--bite) * 1.25);
+  }
+}
+
+.specimen--chewing .specimen__drawing {
+  animation: chew 2000ms steps(1, end) both;
+}
+
+.chewing__line path {
+  stroke-dasharray: 100;
+  animation: pen-draw 2000ms linear both;
+}
+
+.chewing__dots i {
+  animation: appear 60ms steps(1) both;
+}
+
+.chewing__dots i:nth-child(1) {
+  animation-delay: 500ms;
+}
+
+.chewing__dots i:nth-child(2) {
+  animation-delay: 1000ms;
+}
+
+.chewing__dots i:nth-child(3) {
+  animation-delay: 1500ms;
+}
+
+/* lived: the tick is written, then the bell */
+.verdict__tick-stroke {
+  stroke-dasharray: 100;
+  animation: pen-draw 420ms cubic-bezier(0.5, 0, 0.3, 1) 120ms both;
+}
+
+.verdict__bell {
+  animation: bell-ring 700ms ease-out 480ms both;
+}
+
+/* died: the stamp comes down hard, the card follows quietly */
+.specimen--killed .specimen__verdict {
+  animation: stamp-down 170ms cubic-bezier(0.6, 0, 0.9, 0.4) both;
+}
+
+.mourning {
+  animation: card-up 380ms ease-out 420ms both;
+}
+
+.sprouting__drawing {
+  animation: sprout 1400ms cubic-bezier(0.2, 0.7, 0.2, 1) 300ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

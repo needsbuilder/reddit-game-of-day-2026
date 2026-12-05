@@ -7,3 +7,6 @@ dist/
 
 # art prototypes render here
 proto/**/out/
+proto/ui/**/shots/
+proto/ui/_shared/specimens.js
+proto/ui/_shared/t.*

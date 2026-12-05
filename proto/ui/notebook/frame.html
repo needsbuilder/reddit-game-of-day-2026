@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Screenshot frame</title>
+<!--
+  tools/ui/shot.ts cannot lay a page out narrower than 500px (headless Chrome
+  clamps the window), so a 390-wide shot of index.html is really a 500-wide
+  layout with its right side cut off. This frame puts index.html in an iframe
+  of the exact size instead:
+
+    node tools/ui/shot.ts frame.html out.png --w 390 --h 844 --hash plate@390x844
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #efe6d2; }
+  iframe { position: absolute; left: 0; top: 0; border: 0; display: block; }
+</style>
+</head>
+<body>
+<iframe id="frame" title="Probably Edible mock-up"></iframe>
+<script src="frame.js"></script>
+</body>
+</html>

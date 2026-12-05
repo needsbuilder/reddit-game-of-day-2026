@@ -1,0 +1,1302 @@
+/* Probably Edible: the reference design.
+   One page of a published mushroom book. Letterpress for everything the book
+   says, pen and pencil for everything a person wrote in it, a stamp for death.
+
+   Order of this file: faces, tokens, base, marks, buttons, tally, feed card,
+   the page grid, running head, plate, explanation, the Log, action bar, stage
+   (chew, lived, died), erratum slip, Call it, end card, field-guide page,
+   short phones, desktop spread, motion. */
+
+/* --- faces ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: "Fell";
+  src: url("../_shared/fell-regular.woff2") format("woff2");
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fell";
+  src: url("../_shared/fell-italic.woff2") format("woff2");
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fell SC";
+  src: url("../_shared/fell-sc.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Aurore";
+  src: url("../_shared/aurore.woff2") format("woff2");
+  font-display: swap;
+}
+
+/* --- tokens ----------------------------------------------------------------- */
+
+:root {
+  /* paper */
+  --paper: #f0e8d5;        /* the page */
+  --paper-plate: #f5eedd;  /* inside a plate mark, a breath lighter */
+  --paper-slip: #f9f4e6;   /* other stock: the erratum slip, tags, an active blank */
+
+  /* ink */
+  --ink: #2b2017;          /* sepia print: 13.0:1 on paper */
+  --ink-soft: #5a4836;     /* captions and asides: 7.1:1 */
+  --ink-faint: #8f7d63;    /* never for words: hairlines under tappable words */
+  --rule: #bfae90;         /* hairlines between table rows */
+  --pen: #27242c;          /* iron-gall handwriting: 12.5:1 */
+  --pencil: #57534d;       /* graphite: line numbers, tally gates, bar notes: 6.3:1 */
+
+  /* the one accent, and the two fates */
+  --vermilion: #b32f18;    /* death, and the one primary button: 5.2:1; slip on it 5.7:1 */
+  --stamp: #17130f;        /* the pressed cross */
+  --tick: #2e6a3e;         /* the fountain-pen tick, the only green */
+
+  /* faces */
+  --print: "Fell", "Iowan Old Style", Georgia, serif;
+  --caps: "Fell SC", "Fell", Georgia, serif;
+  --hand: "Aurore", "Bradley Hand", cursive;
+
+  /* print sizes */
+  --t-small: 15px;   /* floor for print */
+  --t-body: 16px;
+  --t-lead: 18px;
+  --t-head: 20px;
+  --t-rule: 28px;    /* a rule sentence set large */
+  --t-fate: 30px;    /* "You lived." on the account */
+  --t-title: 34px;   /* the feed-card title */
+
+  /* handwriting sizes: it reads small, so its floor is 17px */
+  --h-small: 17px;   /* line numbers, bar notes, "you" */
+  --h-note: 18px;    /* the remark under a death or a call */
+  --h-body: 20px;    /* signatures, points, figures written in */
+  --h-large: 26px;   /* the margin note, words in a blank */
+  --h-fate: 32px;    /* "You died." */
+  --h-points: 40px;  /* "+4" beside the tick */
+
+  /* measure */
+  --gutter: 12px;
+  --tap: 44px;
+}
+
+/* --- base ------------------------------------------------------------------- */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--t-body)/1.32 var(--print);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+h1, h2, h3, p, ol, ul, dl, dd, figure { margin: 0; padding: 0; font-weight: normal; }
+ol, ul { list-style: none; }
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button:disabled { cursor: default; }
+
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+.sorts { position: absolute; }
+
+.sr {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The drawings are fixed art. They sit on the paper like ink: multiply. */
+.specimen {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 200 / 240;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* --- marks ------------------------------------------------------------------ */
+
+.mark { display: inline-block; width: 1em; height: 1em; flex: none; }
+.mark--stamp { color: var(--stamp); fill: currentColor; transform: rotate(-7deg); mix-blend-mode: multiply; }
+.mark--tick { color: var(--tick); }
+/* Only the large stamps are worn; a 15px one is too small to show it. */
+.mark--worn { filter: url(#worn); }
+
+/* Pay as bare dots in running text. On the plate the dots sit on a tag. */
+.dots { display: inline-flex; gap: 2px; vertical-align: middle; position: relative; top: -1px; }
+.dot { width: 9px; height: 9px; border: 1px solid var(--ink); border-radius: 50%; }
+.dot--on { background: var(--ink); }
+
+/* A figure or a name written in by hand, inside a printed line. */
+.num { font: normal var(--h-body)/1 var(--hand); color: var(--pen); }
+.signed { font: normal var(--h-body)/1 var(--hand); color: var(--pen); white-space: nowrap; }
+
+.fig-ref { font-family: var(--caps); }
+.fate-word--died, .deadly { color: var(--vermilion); }
+
+/* The one selection mark: a pen loop round the chosen words. */
+.pen-ring {
+  position: absolute;
+  left: -9px; top: -4px;
+  width: calc(100% + 18px);
+  height: calc(100% + 8px);
+  color: var(--pen);
+  overflow: visible;
+  pointer-events: none;
+}
+.pen-ring path { stroke-width: 1.8px; }
+
+.hit { text-decoration: underline; text-decoration-color: var(--pen); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+
+.struck { text-decoration: line-through; text-decoration-color: var(--pen); text-decoration-thickness: 1.5px; }
+
+/* --- buttons ---------------------------------------------------------------- */
+
+/* A button is a printed label: square, flat, with a rule inside the edge. */
+.btn {
+  position: relative;
+  min-height: 50px;
+  padding: 0 12px;
+  font: var(--t-head)/1.1 var(--caps);
+  text-align: center;
+}
+.btn::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  pointer-events: none;
+}
+
+.btn--primary { background: var(--vermilion); color: var(--paper-slip); }
+.btn--primary:active { background: #9c2812; }
+
+.btn--plain {
+  border: 1px solid var(--ink);
+  font: italic var(--t-lead)/1.1 var(--print);
+}
+.btn--plain::after { border-color: var(--ink-faint); }
+.btn--plain:active { background: var(--paper-plate); }
+
+/* An action that cannot be taken yet is not drawn as a button at all. Its
+   place holds a line of print saying what is wanted first. */
+.btn:disabled {
+  background: none;
+  border: 0;
+  color: var(--ink-soft);
+  font: italic var(--t-body)/1.15 var(--print);
+}
+.btn:disabled::after { display: none; }
+
+/* The quietest control: words with a hairline under them. Anything tappable
+   that is not a boxed button or a figure is marked this way. */
+.btn-text {
+  min-height: var(--tap);
+  padding: 0 6px;
+  font: italic var(--t-body)/1.2 var(--print);
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--ink-faint);
+  text-underline-offset: 4px;
+}
+
+/* --- the tally ------------------------------------------------------------- */
+/* The keeper's running count: printed words, pencilled gates, figures written
+   in, and the earlier counts of theories struck through. */
+
+.tally {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  font-style: italic;
+  line-height: 1.25;
+}
+.tally-item { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.tally-item--dead, .tally-item--dead .num { color: var(--vermilion); }
+.tally-was { margin-right: 2px; color: var(--pencil); font-size: var(--h-note); text-decoration: line-through; text-decoration-thickness: 1.3px; }
+.gates { flex: none; align-self: center; overflow: visible; }
+.gates path { fill: none; stroke: var(--pencil); stroke-width: 1.4; stroke-linecap: round; }
+
+/* --- the feed card ---------------------------------------------------------- */
+/* 512px tall, 288 to 880 wide, no scrolling. Everything that matters is inside
+   the plate mark, which ends at 420px; only the imprint sits below it. */
+
+.card {
+  height: 100vh;
+  max-height: 512px;
+  padding: 8px 8px 0;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.card-plate {
+  position: relative;
+  height: 412px;
+  border: 2px solid var(--ink);
+  background: var(--paper-plate);
+  padding: 9px 14px 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "head" "titles" "figs" "foot";
+}
+.card-plate::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+
+.card-head {
+  grid-area: head;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  column-gap: 10px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--ink);
+}
+.card-no { font: var(--t-body)/1.25 var(--caps); white-space: nowrap; }
+.card-date { font-style: italic; font-size: var(--t-small); line-height: 1.25; white-space: nowrap; }
+.card-weekday { display: none; }
+
+.card-titles { grid-area: titles; padding-top: 2px; }
+.card-title { font-size: var(--t-title); line-height: 1.1; }
+.card-form { font-style: italic; line-height: 1.2; text-wrap: balance; }
+
+.card-figs {
+  grid-area: figs;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 2px;
+  padding-top: 2px;
+}
+.card-fig {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  text-align: center;
+}
+/* The drawing fills whatever the card can spare, standing on its caption. */
+.card-art { position: relative; min-height: 0; margin: 0 -8%; }
+.card-fig:nth-child(2) .card-art { margin-bottom: 10px; }
+.card-art .specimen {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: contain;
+  object-position: center bottom;
+}
+.card-fig figcaption { font-style: italic; font-size: var(--t-small); line-height: 1.15; }
+
+.card-foot { grid-area: foot; display: grid; row-gap: 3px; padding-top: 4px; }
+.card-foot .btn { width: 100%; margin-top: 3px; }
+
+/* The eight latest fates: what was eaten, with its mark in the corner, and a
+   line naming whoever went last. */
+.lately {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: end;
+  border-top: 1px solid var(--rule);
+  padding-top: 2px;
+}
+.lately-label { font-style: italic; font-size: var(--t-small); line-height: 1.2; padding-bottom: 3px; }
+.fates { display: flex; min-width: 0; }
+.fate { position: relative; flex: 0 1 34px; min-width: 0; }
+.fate .mark { position: absolute; }
+.fate .mark--stamp { width: 40%; height: auto; right: -2%; bottom: 2%; }
+.fate .mark--tick { width: 38%; height: auto; right: -2%; bottom: 3%; }
+.lately-who {
+  grid-column: 1 / -1;
+  font-size: var(--t-small);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imprint {
+  padding: 7px 10px 0;
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.25;
+  color: var(--ink-soft);
+  text-wrap: balance;
+}
+
+/* An earlier day: the plate is shown revealed, and the door to today is under it. */
+.card--old .card-art .mark { position: absolute; }
+.card--old .card-art .mark--stamp { width: 44px; height: 44px; left: 50%; top: 14%; margin-left: -22px; opacity: .94; }
+.card--old .card-art .mark--tick { width: 34px; height: 34px; left: 50%; top: 22%; margin-left: 18px; }
+.card-form--rule { font-style: normal; font-size: var(--t-lead); line-height: 1.2; }
+.card-result { font-style: italic; font-size: var(--t-small); line-height: 1.25; }
+.card-door { font-style: italic; line-height: 1.2; border-top: 1px solid var(--rule); padding-top: 3px; }
+
+/* A wide card is an opened spread: the plate on the left, the letterpress on
+   the right. */
+@media (min-width: 600px) {
+  .card-plate {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas: "figs head" "figs titles" "figs foot";
+    column-gap: 22px;
+    padding: 14px 22px 16px 16px;
+  }
+  /* Three figures composed on the plate: two above, one below between them. */
+  .card-figs {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    border-right: 1px solid var(--ink);
+    padding: 0 14px 0 0;
+  }
+  .card-art, .card-fig:nth-child(2) .card-art { margin: 0; }
+  .card-fig:nth-child(1) { grid-area: 1 / 1 / 2 / 3; }
+  .card-fig:nth-child(2) { grid-area: 2 / 2 / 3 / 4; }
+  .card-fig:nth-child(3) { grid-area: 1 / 3 / 2 / 5; }
+  .card-weekday { display: inline; }
+  .card-titles { padding-top: 10px; }
+  .card-title { font-size: clamp(34px, 5.6vw, 46px); }
+  .card-form { font-size: var(--t-head); margin-top: 4px; }
+  .card-form--rule { font-size: 22px; }
+  .card-result { font-size: var(--t-body); margin-top: 4px; }
+  .card-foot { align-self: end; row-gap: 8px; }
+  .lately { padding-top: 8px; }
+  .fate { flex-basis: 40px; }
+  .card-door { padding-top: 8px; }
+}
+
+/* --- the page (expanded mode) ----------------------------------------------- */
+/* A phone gets one column: head, plate, explanation, Log, action bar. Only
+   the Log scrolls. A desktop modal gets a spread: the plate on the left page,
+   the Log on the right. */
+
+.page {
+  height: 100vh;
+  height: 100dvh;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 7px var(--gutter) calc(8px + env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 6px;
+}
+.page--plate   { grid-template-rows: auto auto auto minmax(0, 1fr) auto;          grid-template-areas: "head" "plate" "explain" "log" "bar"; }
+.page--stage   { grid-template-rows: auto auto minmax(0, 1fr) auto;               grid-template-areas: "head" "stage" "log" "bar"; }
+.page--call    { grid-template-rows: auto auto minmax(0, 1fr) auto auto;          grid-template-areas: "head" "call" "log" "words" "bar"; }
+.page--end     { grid-template-rows: auto auto minmax(0, 1fr) auto;               grid-template-areas: "head" "end" "log" "bar"; }
+.page--cracked { grid-template-rows: auto minmax(0, 1fr) auto;                    grid-template-areas: "head" "guide" "bar"; }
+
+.runhead { grid-area: head; }
+.plate { grid-area: plate; }
+.explain { grid-area: explain; }
+.log { grid-area: log; }
+.bar { grid-area: bar; }
+.stage { grid-area: stage; }
+.call { grid-area: call; }
+.words { grid-area: words; }
+.endcard { grid-area: end; }
+.guide { grid-area: guide; }
+
+.page--cracked .log { display: none; }
+
+/* --- running head ------------------------------------------------------------- */
+
+.runhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  column-gap: 10px;
+  padding-bottom: 3px;
+  border-bottom: 3px double var(--ink);
+}
+.runhead-title { font: var(--t-lead)/1.2 var(--caps); white-space: nowrap; }
+.runhead-patch { font-style: italic; font-size: var(--t-small); line-height: 1.3; white-space: nowrap; }
+.runhead-date { display: none; }
+/* The field guide's head is longer than a phone is wide: two lines there. */
+.runhead--guide { flex-wrap: wrap; }
+
+/* --- the plate ---------------------------------------------------------------- */
+
+.plate-frame {
+  position: relative;
+  border: 2px solid var(--ink);
+  background: var(--paper-plate);
+  padding: 7px 6px 4px;
+}
+.plate-frame::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+
+.plate-figs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
+/* One figure: the drawing, the tag tied to its stem, and "Fig. n.". The whole
+   column is the tap target. Figures stand at two heights, as on an engraved
+   plate. */
+.fig {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  padding-bottom: 10px;
+  min-height: var(--tap);
+}
+.fig:nth-child(even) { padding-top: 10px; padding-bottom: 0; }
+
+.fig-art { position: relative; display: block; width: 118%; margin: 0 -9%; transition: opacity .2s; }
+.fig-no { position: relative; font-style: italic; font-size: var(--t-small); line-height: 1.25; padding: 0 2px; margin-top: 1px; }
+
+/* The tag: other stock, a clipped corner with an eyelet, twine up to the stem.
+   The dots are 9px at the narrowest phone and grow with the column. */
+.tag {
+  display: block;
+  width: min(100% - 2px, 70px);
+  height: auto;
+  margin-top: -6px;
+  overflow: visible;
+  transform: rotate(var(--tilt, 0deg));
+  transform-origin: 50% 0;
+  transition: opacity .2s;
+}
+.tag-string { fill: none; stroke: var(--ink-soft); stroke-width: 1.2; stroke-linecap: round; }
+.tag-card { fill: var(--paper-slip); stroke: var(--ink-soft); stroke-width: 1; stroke-linejoin: round; }
+.tag-eye { fill: var(--paper-plate); stroke: var(--ink-soft); stroke-width: .8; }
+.tag-dot { fill: none; stroke: var(--ink); stroke-width: 1; }
+.tag-dot--on { fill: var(--ink); stroke: none; }
+
+/* Choosing: a loop of pen round "Fig. n.", and the other four step back. */
+.fig.is-aside .fig-art, .fig.is-aside .tag { opacity: .5; }
+.fig-no .pen-ring { left: -10px; top: -5px; width: calc(100% + 20px); height: calc(100% + 10px); }
+.fig-no .pen-ring path { stroke-width: 2px; }
+
+.fig.is-eaten .fig-art { opacity: 1; }
+.fig.is-eaten .mark { position: absolute; }
+.fig.is-eaten .mark--tick { width: 46%; height: auto; right: 2%; top: 30%; }
+.fig.is-eaten .mark--stamp { width: 56%; height: auto; left: 22%; top: 12%; }
+.fig-result { font: var(--h-body)/1 var(--hand); color: var(--pen); min-height: 24px; padding-top: 3px; }
+.fig.is-died .fig-result { font: italic var(--t-small)/1.2 var(--print); color: var(--vermilion); }
+
+.plate-caption {
+  margin-top: 3px;
+  text-align: center;
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+/* --- the explanation of the plate ------------------------------------------------ */
+/* Nothing chosen: the reader's margin note (first visit) and a printed key.
+   A figure chosen: its tag in words, its pay, and what the Log says of every
+   mushroom that shares each of its six traits. */
+
+.explain--empty { display: grid; align-content: center; row-gap: 8px; padding: 4px 2px 2px; }
+
+.margin-note {
+  position: relative;
+  max-width: 330px;
+  margin-left: 6px;
+  padding-left: 44px;
+  font: var(--h-large)/1.15 var(--hand);
+  color: var(--pen);
+  transform: rotate(-2deg);
+}
+.pen-arrow { position: absolute; left: 0; top: -18px; width: 38px; height: 48px; color: var(--pen); }
+
+.key { display: grid; row-gap: 2px; font-size: var(--t-small); line-height: 1.3; color: var(--ink-soft); }
+.key .dots { margin-right: 4px; }
+.key .dot { border-color: var(--ink-soft); }
+.key .dot--on { background: var(--ink-soft); }
+.key-most { display: none; }
+
+.explain-idle { font-style: italic; color: var(--ink-soft); padding: 8px 0; }
+
+.explain-tag { line-height: 1.28; }
+.explain-pay { font-style: italic; font-size: var(--t-small); white-space: nowrap; margin-left: 4px; }
+.explain-pay .dots { margin-right: 2px; }
+
+/* The table is also the Log's filter: a cell shows only its like. */
+.stats {
+  margin-top: 3px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--ink);
+  border-left: 1px solid var(--rule);
+}
+.stat {
+  min-height: 46px;
+  padding: 3px 6px 3px 7px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "label marks" "count count";
+  align-content: center;
+  align-items: center;
+  column-gap: 6px;
+  text-align: left;
+  border-right: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.2;
+}
+.stat-label {
+  grid-area: label;
+  position: relative;
+  font-size: var(--t-body);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--ink-faint);
+  text-underline-offset: 3px;
+}
+.stat[aria-pressed="true"] .stat-label { text-decoration: none; }
+.stat .pen-ring { left: -11px; top: -3px; width: calc(100% + 22px); height: calc(100% + 7px); }
+.stat-count { grid-area: count; font-style: italic; font-size: var(--t-small); white-space: nowrap; color: var(--ink-soft); }
+
+/* One small mark per tasting: ticks, then crosses. They squeeze before they wrap. */
+.stat-marks { grid-area: marks; display: flex; justify-content: flex-end; align-items: center; gap: 1px; min-width: 0; }
+.stat-marks .mark { flex: 0 1 13px; min-width: 0; width: 13px; height: 13px; }
+
+/* --- the Log --------------------------------------------------------------------- */
+/* The register, newest first. The book prints the mushroom and the fate; the
+   forager signs; the keeper pencils the line number and, under a death or a
+   call, one remark. */
+
+.log { min-height: 0; display: flex; flex-direction: column; }
+
+.log-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "title sub" "tally tally";
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 2px 0 2px;
+  border-top: 1px solid var(--ink);
+  border-bottom: 1px solid var(--ink);
+}
+.log-title { grid-area: title; font: var(--t-lead)/1.2 var(--caps); white-space: nowrap; }
+.log-sub {
+  grid-area: sub;
+  text-align: right;
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.2;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.log-head .tally { grid-area: tally; justify-content: space-between; }
+
+.log-sift {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 6px;
+  padding-left: 2px;
+  font-size: var(--t-small);
+  border-bottom: 1px solid var(--rule);
+}
+.log-sift .btn-text { flex: none; margin: -6px 0; font-size: var(--t-small); }
+
+.log-rows {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+}
+
+.obs {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px 36px minmax(0, 1fr) auto;
+  column-gap: 6px;
+  align-items: baseline;
+  padding: 3px 3px 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.obs-no { grid-column: 1; text-align: right; font: var(--h-small)/1 var(--hand); color: var(--pencil); }
+.obs-thumb { grid-column: 2; grid-row: 1 / span 2; align-self: start; }
+.obs-who { grid-column: 3; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+.obs-fate { grid-column: 4; display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.obs-what { grid-column: 3 / span 2; font-style: italic; font-size: var(--t-small); line-height: 1.25; color: var(--ink-soft); }
+.obs-remark { grid-column: 3 / span 2; font: var(--h-note)/1.15 var(--hand); color: var(--pen); padding-left: calc(2px + var(--drop, 0px)); transform: rotate(calc(var(--lean, 0deg) * -.6)); transform-origin: 0 50%; }
+.obs-bio {
+  grid-column: 3 / span 2;
+  margin-top: 4px;
+  padding-top: 3px;
+  border-top: 1px dotted var(--ink-faint);
+  font-size: var(--t-small);
+  line-height: 1.3;
+}
+
+.who--signed { display: inline-block; font: var(--h-body)/1.1 var(--hand); color: var(--pen); transform: rotate(var(--lean, 0deg)); transform-origin: 0 80%; }
+.who-you { font: var(--h-small)/1.1 var(--hand); color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; }
+/* An old-timer's name opens a line about them. The button is 44px tall; the
+   negative margin keeps the row from growing to fit it. */
+.who--old { min-height: var(--tap); margin: -14px 0; text-align: left; }
+.who-name {
+  font-family: var(--caps);
+  text-decoration: underline;
+  text-decoration-color: var(--ink-faint);
+  text-underline-offset: 3px;
+}
+.who-rank { font-style: italic; font-size: var(--t-small); color: var(--ink-soft); }
+
+.obs-fate .mark { width: 15px; height: 15px; align-self: center; }
+.obs-fate-word { font-style: italic; font-size: var(--t-small); }
+.obs--died .obs-fate-word { color: var(--vermilion); }
+.obs-pay { min-width: 24px; text-align: right; font: var(--h-body)/1 var(--hand); color: var(--pen); }
+
+/* Calls have no specimen: the sentence takes the width. */
+.obs--call .obs-who { grid-column: 2 / span 2; }
+.obs--call .obs-what, .obs--call .obs-remark { grid-column: 2 / span 3; }
+.obs-said { font-style: italic; }
+
+/* The line a refusal cites, boxed in pencil. */
+.pencil-box { position: absolute; left: 1px; top: 2px; width: calc(100% - 2px); height: calc(100% - 4px); color: var(--pencil); pointer-events: none; }
+.pencil-box path { stroke-width: 1.6px; }
+
+.log-end { padding: 8px 0 10px; font-style: italic; font-size: var(--t-small); color: var(--ink-soft); }
+
+/* --- the action bar ----------------------------------------------------------------- */
+
+.bar {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--ink);
+}
+.bar .btn { flex: 1 1 auto; padding: 0 9px; white-space: nowrap; }
+.bar .btn--primary { flex-grow: 2; }
+.bar .btn:disabled { white-space: normal; }
+/* The keeper's note between the buttons: how many bites, how many calls. */
+.bar-pencil {
+  flex: 0 1 auto;
+  max-width: 62px;
+  align-self: center;
+  text-align: center;
+  font: var(--h-small)/1.08 var(--hand);
+  color: var(--pencil);
+}
+.bar-note { flex: 1; min-height: 50px; display: grid; place-items: center; font-style: italic; color: var(--ink-soft); }
+.page--end .bar-pencil { flex: 1 1 0; max-width: none; padding: 0 6px 0 2px; text-align: left; }
+.page--end .bar .btn--primary { flex: 0 0 62%; }
+.page--cracked .bar .btn--plain { flex-grow: 0; }
+
+/* --- the stage: chewing, living, dying ---------------------------------------------- */
+/* The plate re-set. The figure in the mouth is the principal figure; the other
+   four stand beside it, smaller, with their numbers. The top right corner of
+   the plate is where the reader's hand writes what happened. */
+
+.stage { --stage-h: 21vh; display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+
+.stage-frame {
+  position: relative;
+  border: 2px solid var(--ink);
+  background: var(--paper-plate);
+  padding: 8px 9px 5px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-areas: "fig hand" "fig rest" "cap cap";
+  column-gap: 8px;
+}
+.stage-frame::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+
+.stage-fig {
+  grid-area: fig;
+  position: relative;
+  height: clamp(132px, var(--stage-h), 300px);
+  aspect-ratio: 200 / 240;
+}
+.stage-fig .specimen { width: 100%; height: 100%; }
+.stage-mark { position: absolute; width: 66%; height: auto; left: 17%; top: 3%; opacity: .94; }
+
+/* Pencil crumbs, from the second bite. */
+.crumbs { position: absolute; left: 46%; top: -2%; width: 62%; fill: none; stroke: var(--pencil); stroke-width: 1.3; stroke-linecap: round; opacity: 0; }
+.stage--chew .bite-2 ~ .crumbs, .stage--chew .bite-3 ~ .crumbs { opacity: 1; }
+
+.stage-hand { grid-area: hand; align-self: center; padding: 2px 0 2px 4px; }
+.stage-word { font-style: italic; font-size: 24px; line-height: 1.2; }
+.chew-dots i { font-style: normal; padding-left: 3px; }
+.stage-aside { margin-top: 2px; font-size: var(--t-small); line-height: 1.3; color: var(--ink-soft); }
+
+.stage-result { display: flex; align-items: center; gap: 8px; }
+.stage-result .mark { width: 54px; height: 54px; }
+.stage-result .tick-stroke { stroke-width: 2.6; }
+.stage-points { font: var(--h-points)/1 var(--hand); color: var(--pen); white-space: nowrap; }
+.stage-fate { font: var(--h-large)/1.1 var(--hand); color: var(--pen); }
+.stage-fate--died { font-size: var(--h-fate); color: var(--vermilion); }
+.stage-forfeit { margin-top: 2px; font: 24px/1.1 var(--hand); color: var(--pen); }
+.stage-forfeit-word { font: italic var(--t-small)/1 var(--print); color: var(--ink-soft); }
+
+.stage-rest { grid-area: rest; align-self: end; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.rest-fig { display: grid; justify-items: center; align-content: end; min-height: var(--tap); }
+.rest-art { position: relative; display: block; width: 124%; max-width: 76px; margin: 0 -12%; }
+.rest-no { font-style: italic; font-size: var(--t-small); line-height: 1.2; }
+.rest-fig:disabled .rest-art { opacity: .55; }
+.rest-fig.is-eaten .rest-art { opacity: 1; }
+.rest-fig:not(:disabled) .rest-no { text-decoration: underline; text-decoration-color: var(--ink-faint); text-underline-offset: 3px; }
+.rest-art .mark { position: absolute; }
+.rest-art .mark--tick { width: 52%; height: auto; right: -6%; top: 28%; }
+.rest-art .mark--stamp { width: 60%; height: auto; left: 20%; top: 10%; }
+
+.stage-caption {
+  grid-area: cap;
+  margin-top: 4px;
+  padding-top: 3px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-small);
+  line-height: 1.25;
+}
+
+.stage-text { padding: 0 2px; }
+.stage-line { font-style: italic; font-size: var(--t-head); line-height: 1.25; }
+.stage-note { margin-top: 1px; font-size: var(--t-small); line-height: 1.3; color: var(--ink-soft); }
+
+/* Bites out of the drawing, without redrawing it: three holes in a mask. */
+.bitten {
+  --full: linear-gradient(#000, #000);
+  --b1: var(--full); --b2: var(--full); --b3: var(--full);
+  -webkit-mask-image: var(--b1), var(--b2), var(--b3);
+          mask-image: var(--b1), var(--b2), var(--b3);
+  -webkit-mask-composite: source-in;
+          mask-composite: intersect;
+}
+/* Where the rim of the cap is, roughly, for each cap shape. The port should
+   take this from the drawing itself. */
+.bitten                      { --bx: 88%; --by: 21%; --br: 13%; }
+.bitten[data-cap="button"]   { --bx: 62%; --by: 20%; --br: 9%; }
+.bitten[data-cap="dome"]     { --bx: 82%; --by: 31%; --br: 12%; }
+.bitten[data-cap="flat"]     { --bx: 88%; --by: 29%; --br: 11%; }
+.bitten[data-cap="funnel"]   { --bx: 88%; --by: 20%; --br: 13.5%; }
+.bitten[data-cap="bell"]     { --bx: 70%; --by: 34%; --br: 11%; }
+.bite-1, .bite-2, .bite-3 {
+  --b1: radial-gradient(ellipse var(--br) calc(var(--br) / 1.2) at var(--bx) var(--by), transparent 96%, #000 100%);
+}
+.bite-2, .bite-3 {
+  --b2: radial-gradient(ellipse var(--br) calc(var(--br) / 1.2) at calc(var(--bx) - 15%) calc(var(--by) - 8%), transparent 96%, #000 100%);
+}
+.bite-3 {
+  --b3: radial-gradient(ellipse var(--br) calc(var(--br) / 1.2) at calc(var(--bx) - 9%) calc(var(--by) + 9%), transparent 96%, #000 100%);
+}
+
+/* --- the erratum slip: how the book admits a death ----------------------------------- */
+/* Paler stock, tipped in a degree off true over the plate's bottom edge. */
+
+.stage--died .stage-frame { padding-bottom: 18px; }
+
+.erratum {
+  position: relative;
+  z-index: 1;
+  justify-self: end;
+  width: min(100% - 20px, 356px);
+  margin: -18px 4px 0 0;
+  padding: 7px 14px 9px;
+  background: var(--paper-slip);
+  border: 1px solid var(--ink-soft);
+  text-align: center;
+  transform: rotate(-1.1deg);
+}
+.erratum-head { font: var(--t-lead)/1.2 var(--caps); }
+.erratum-fix { font-size: var(--t-body); line-height: 1.3; }
+.epitaph {
+  margin: 5px 0 5px;
+  padding: 5px 0;
+  border-top: 1px solid var(--ink);
+  border-bottom: 1px solid var(--ink);
+  font-style: italic;
+  font-size: 21px;
+  line-height: 1.22;
+  text-wrap: balance;
+}
+.erratum-small { font-size: var(--t-small); line-height: 1.28; color: var(--ink-soft); text-wrap: balance; }
+
+/* --- Call it -------------------------------------------------------------------------- */
+/* A printed form with two blanks, filled in by hand from a table of words that
+   sits just above the bar. The form may scroll on a short phone; the words and
+   the bar never move. */
+
+.call { min-height: 0; }
+
+.call-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  column-gap: 10px;
+}
+.call-title { font: var(--t-head)/1.2 var(--caps); }
+.call-terms { font-style: italic; font-size: var(--t-small); color: var(--ink-soft); }
+.call-preamble { margin-top: 3px; line-height: 1.3; }
+
+/* Two lines of the form: the printed words on the left, a ruled blank on the right. */
+.sentence {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 5px;
+  align-items: end;
+  max-width: 420px;
+  font-size: var(--t-head);
+  line-height: 1.2;
+}
+.sentence-print { text-align: right; padding-bottom: 6px; }
+.joiner { font-style: italic; }
+.blank {
+  min-height: 44px;
+  padding: 7px 8px 0;
+  font: var(--h-large)/1 var(--hand);
+  color: var(--pen);
+  text-align: left;
+  border-bottom: 1px solid var(--ink);
+}
+.blank.is-active { background: var(--paper-slip); border-bottom: 3px double var(--ink); }
+
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  margin-top: 7px;
+  padding: 5px 2px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-small);
+  line-height: 1.3;
+}
+.verdict-head { font: var(--t-body)/1.2 var(--caps); }
+.verdict-terms { font-style: italic; }
+.verdict-thumb { position: relative; flex: none; width: 42px; }
+.verdict-thumb .mark { position: absolute; width: 20px; height: 20px; right: -4px; bottom: 2px; }
+.verdict .num { font-size: var(--h-note); }
+
+.call-struck {
+  padding: 4px 2px 2px;
+  border-top: 1px solid var(--rule);
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.3;
+  color: var(--ink-soft);
+}
+.call-struck-who { font-style: normal; white-space: nowrap; }
+.call-struck .num { font-size: var(--h-small); }
+
+.words { border-top: 1px solid var(--ink); }
+.words-for { padding: 3px 2px 0; font-style: italic; font-size: var(--t-small); line-height: 1.2; color: var(--ink-soft); }
+
+.words-traits { display: flex; flex-wrap: wrap; justify-content: space-between; }
+.words-trait { min-height: var(--tap); min-width: var(--tap); flex: 1 1 auto; padding: 0 2px; font-style: italic; font-size: var(--t-body); }
+.words-trait-word {
+  position: relative;
+  text-decoration: underline;
+  text-decoration-color: var(--ink-faint);
+  text-underline-offset: 3px;
+}
+.words-trait[aria-pressed="true"] .words-trait-word { text-decoration: none; }
+.words-trait .pen-ring { left: -7px; width: calc(100% + 14px); }
+/* A trait the other blank has used is struck out in pen, not greyed. */
+.words-trait.is-taken { color: var(--ink-soft); }
+.words-trait.is-taken .words-trait-word { text-decoration: line-through; text-decoration-color: var(--pen); text-decoration-thickness: 1.5px; }
+
+.words-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--ink);
+  border-left: 1px solid var(--rule);
+}
+.word {
+  min-height: var(--tap);
+  padding: 0 4px 0 12px;
+  text-align: left;
+  border-right: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--t-body);
+  line-height: 1.1;
+}
+.word-text { position: relative; display: inline-block; }
+.word .pen-ring { left: -13px; top: -6px; width: calc(100% + 26px); height: calc(100% + 12px); }
+
+/* --- the end card: the account, rendered ------------------------------------------- */
+/* A bill made out to the forager: the hand as a small plate, a line for each
+   thing eaten, the totals written in. */
+
+.endcard {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.end-hand {
+  position: relative;
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 6px 6px 3px;
+  border: 2px solid var(--ink);
+  background: var(--paper-plate);
+}
+.end-hand::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+.end-fig { display: grid; justify-items: center; align-content: start; }
+.end-art { position: relative; display: block; width: min(100%, 84px); }
+.end-fig:not(.is-lived):not(.is-died) .end-art { opacity: .5; }
+.end-art .mark { position: absolute; }
+.end-art .mark--tick { width: 44%; height: auto; right: -2%; top: 30%; }
+.end-art .mark--stamp { width: 54%; height: auto; left: 23%; top: 10%; }
+.end-fig-no { font-style: italic; font-size: var(--t-small); line-height: 1.2; }
+.end-fig-note { font: var(--h-body)/1 var(--hand); color: var(--pen); min-height: 20px; }
+.end-fig-note--died { font: italic var(--t-small)/1.3 var(--print); color: var(--vermilion); }
+
+.account-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  column-gap: 10px;
+  padding-bottom: 2px;
+  border-bottom: 3px double var(--ink);
+}
+.account-title { font: var(--t-lead)/1.2 var(--caps); }
+.account-to { font-style: italic; font-size: var(--t-small); line-height: 1.3; }
+
+.end-fate {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  column-gap: 12px;
+}
+.end-fate-words { font-size: var(--t-fate); line-height: 1.1; white-space: nowrap; }
+.end-fate-words .mark { width: .8em; height: .8em; margin-left: .2em; vertical-align: -.04em; }
+.end-fate--died .end-fate-words { color: var(--vermilion); }
+.end-ate { font-style: italic; }
+
+/* Dot leaders, with the amounts written in. */
+.bill-item, .leader { display: flex; align-items: baseline; gap: 6px; }
+.bill-item::after, .leader::after {
+  content: "";
+  order: 2;
+  flex: 1;
+  min-width: 14px;
+  border-bottom: 2px dotted var(--ink-soft);
+  transform: translateY(-4px);
+}
+.bill-what, .leader dt { order: 1; }
+.bill-amount, .leader dd { order: 3; font: var(--h-body)/1 var(--hand); color: var(--pen); text-align: right; white-space: nowrap; }
+.bill { padding-bottom: 4px; border-bottom: 1px solid var(--ink); }
+.bill-item { min-height: 27px; }
+.bill-what { font-style: italic; }
+.bill-amount--died { font: italic var(--t-small)/1 var(--print); color: var(--vermilion); }
+.bill-amount--died .mark { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
+.leader { min-height: 30px; }
+.leader dd { font-size: 24px; min-width: 22px; }
+
+.end-patch { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; padding-top: 4px; border-top: 1px solid var(--ink); }
+.end-patch-label { font-style: italic; }
+.end-share .btn-text { padding-left: 0; }
+.endcard .imprint { padding: 0; }
+
+/* --- the field-guide page of a cracked flush ------------------------------------------ */
+
+.guide {
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  --guide-fig-h: clamp(120px, 31vh, 290px);
+  grid-template-rows: auto auto auto auto;
+  grid-template-areas: "top" "figs" "honours" "sprout";
+  align-content: space-between;
+  row-gap: 8px;
+}
+.guide-top { grid-area: top; }
+.guide-over { font-style: italic; font-size: var(--t-small); }
+.guide-rule { font-size: var(--t-rule); line-height: 1.14; margin: 1px 0 3px; text-wrap: balance; }
+.guide-record { font-size: var(--t-lead); line-height: 1.25; }
+
+/* Fig. A and Fig. B differ only in the trait that mattered. */
+.guide-figs { grid-area: figs; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; padding: 0 3%; }
+.guide-fig { display: grid; justify-items: center; }
+/* The drawings carry white of their own, so a figure may be wider than its column. */
+.guide-art { position: relative; display: block; width: min(114%, var(--guide-fig-h) * 200 / 240); }
+.guide-art .mark { position: absolute; }
+.guide-art .mark--stamp { width: 56%; height: auto; left: 22%; top: 2%; opacity: .94; }
+.guide-art .mark--tick { width: 38%; height: auto; right: 2%; top: 16%; }
+.guide-fig figcaption { justify-self: stretch; padding-top: 3px; border-top: 1px solid var(--ink); text-align: center; font-style: italic; font-size: var(--t-small); line-height: 1.25; }
+.guide-fig figcaption .fig-ref { font-style: normal; }
+
+.honours { grid-area: honours; border-bottom: 1px solid var(--ink); }
+.honour {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+  border-top: 1px solid var(--rule);
+  line-height: 1.25;
+}
+.honour:first-child { border-top: 1px solid var(--ink); }
+.honour dt { font-family: var(--caps); }
+.honour dd { font-size: var(--t-small); }
+
+/* The next flush: three cap tips just breaking the ground line. */
+.sprout { grid-area: sprout; display: flex; align-items: flex-end; gap: 14px; }
+.sprout-ground {
+  position: relative;
+  flex: none;
+  width: clamp(112px, 32vw, 150px);
+  aspect-ratio: 150 / 54;
+  overflow: hidden;
+  border-bottom: 1px solid var(--ink);
+}
+/* Each drawing stands mostly below the line; only the top of its cap shows. */
+.sprout-fig { position: absolute; width: 66.7%; }
+.sprout-fig--1 { left: -17.3%; top: 22%; }
+.sprout-fig--2 { left: 16%; top: 0; }
+.sprout-fig--3 { left: 48%; top: 37%; }
+.sprout-words { font-style: italic; font-size: var(--t-small); line-height: 1.3; }
+.sprout-lead { display: block; font: normal var(--t-body)/1.25 var(--caps); }
+
+/* A tall phone has room to set the field-guide page larger. */
+@media (min-height: 760px) and (max-width: 759px) {
+  .guide-rule { font-size: 32px; }
+  .guide-record { font-size: var(--t-head); }
+  .honour { padding: 8px 0; }
+  .honour dd { font-size: var(--t-body); }
+}
+
+/* --- short phones ------------------------------------------------------------------- */
+/* 360 by 640 and the like. The Log keeps its room: captions shorten, the key
+   keeps one line, and a table that has been used as a filter folds away. */
+
+@media (max-height: 700px) {
+  .page { row-gap: 4px; padding-top: 5px; }
+  .btn { min-height: 46px; }
+  .bar-note { min-height: 46px; }
+  .fig { padding-bottom: 8px; }
+  .fig:nth-child(even) { padding-top: 8px; }
+  .margin-note { font-size: 23px; max-width: none; }
+  .key-more { display: none; }
+  .explain-rest, .stage-caption-rest, .explain-tag .fig-ref { display: none; }
+  .explain.is-sifted .stats { display: none; }
+  .stat { min-height: var(--tap); }
+
+  /* The Log's head on one line: no subtitle, no gates, one struck count. */
+  .log-head { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "title tally"; }
+  .log-sub, .log-head .gates, .log-head .tally-was:nth-last-of-type(n+2) { display: none; }
+  .log-head .tally { justify-content: flex-end; column-gap: 10px; }
+
+  .stage { --stage-h: 21vh; }
+  .erratum-of { display: none; }
+  .page--call .log, .page--end .log { display: none; }
+  .page--call { grid-template-rows: auto minmax(0, 1fr) auto auto; grid-template-areas: "head" "call" "words" "bar"; }
+  .page--end { grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "head" "end" "bar"; }
+  .call { overflow-y: auto; scrollbar-width: none; }
+  .call-preamble { display: none; }
+  .endcard { gap: 4px; }
+  .leader { min-height: 28px; }
+  .honour--errata { display: none; }
+  .guide { --guide-fig-h: 24vh; row-gap: 6px; }
+}
+
+/* Shorter still (not a size the brief names): give way, never overlap. */
+@media (max-height: 620px) {
+  .call-struck { display: none; }
+  .guide { --guide-fig-h: 20vh; }
+}
+
+/* --- the desktop modal: a spread ------------------------------------------------------- */
+
+@media (min-width: 760px) {
+  .page {
+    max-width: 1000px;
+    padding: 12px 26px 14px;
+    grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
+    column-gap: 30px;
+    row-gap: 8px;
+  }
+  .page--plate   { grid-template-rows: auto auto minmax(0, 1fr) auto;      grid-template-areas: "head head" "plate log" "explain log" "bar log"; }
+  .page--stage   { grid-template-rows: auto minmax(0, 1fr) auto;           grid-template-areas: "head head" "stage log" "bar log"; }
+  .page--call    { grid-template-rows: auto minmax(0, 1fr) auto auto;      grid-template-areas: "head head" "call log" "words log" "bar log"; }
+  .page--end     { grid-template-rows: auto minmax(0, 1fr) auto;           grid-template-areas: "head head" "end log" "bar log"; }
+  /* The field-guide page takes the whole spread: it has no Log beside it. */
+  .page--cracked { grid-template-rows: auto minmax(0, 1fr) auto;           grid-template-areas: "head head" "guide guide" "bar bar"; }
+
+  .page .log { display: flex; }
+  .page--cracked .log { display: none; }
+
+  .runhead-title { font-size: 22px; }
+  .runhead-date { display: inline; }
+  .log { border-left: 1px solid var(--ink); padding-left: 30px; margin-left: -15px; }
+  .log-head { border-top: 0; grid-template-areas: "title sub" "tally tally"; }
+  .log-sub { display: block; }
+  .log-head .gates { display: block; }
+  .log-head .tally-was:nth-last-of-type(n+2) { display: inline; }
+  .log-head .tally { justify-content: space-between; column-gap: 12px; }
+
+  .plate-frame { padding: 12px 12px 8px; }
+  .fig { padding-bottom: 22px; }
+  .fig:nth-child(even) { padding-top: 22px; }
+  .fig-art { width: 126%; margin: 0 -13%; }
+  .explain { align-self: start; }
+  .explain--empty { align-self: center; row-gap: 14px; }
+  .margin-note { font-size: 28px; }
+  .key { font-size: var(--t-body); row-gap: 4px; }
+  .key-more, .key-most { display: list-item; }
+  .explain-rest, .stage-caption-rest, .explain-tag .fig-ref { display: inline; }
+  .explain.is-sifted .stats { display: grid; }
+  .stat { min-height: 52px; }
+
+  .stage { --stage-h: 284px; align-content: start; }
+  /* The rest of the hand stands two by two beside the tall principal figure. */
+  .stage-rest { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 2px; }
+  .rest-art { width: 100%; max-width: 78px; margin: 0; }
+  .stage-text { padding-top: 6px; }
+  .call { overflow-y: auto; scrollbar-width: none; }
+  .call-preamble { display: block; }
+  .call-struck { display: block; }
+  .honour--errata { display: grid; }
+  .erratum-of { display: inline; }
+
+  /* The cracked page: the rule across the top, figures left, honours right,
+     the sprouts below. */
+  .guide {
+    --guide-fig-h: 236px;
+    grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
+    grid-template-rows: auto auto auto;
+    grid-template-areas: "top top" "figs honours" "sprout sprout";
+    column-gap: 34px;
+    row-gap: 10px;
+  }
+  .guide-rule { font-size: 38px; margin: 2px 0 4px; }
+  .guide-record { font-size: var(--t-head); }
+  .honours { align-self: center; }
+  .honour { grid-template-columns: 104px minmax(0, 1fr); padding: 9px 0; }
+  .honour dt { font-size: var(--t-lead); }
+  .honour dd { font-size: var(--t-body); }
+  .sprout { padding-top: 8px; border-top: 3px double var(--ink); }
+  .sprout-ground { width: 200px; }
+  .sprout-words { font-size: var(--t-body); }
+  .page--cracked .bar { justify-content: flex-end; }
+  .page--cracked .bar .btn { flex: 0 0 auto; padding: 0 22px; }
+}
+
+/* A desktop modal at its shortest: the struck guesses are in the Log beside the form. */
+@media (min-width: 760px) and (max-height: 660px) {
+  .call-struck { display: none; }
+}
+
+/* --- motion --------------------------------------------------------------------------- */
+/* Print does not move. Only the reader's hand and mouth do: a pen ring is
+   drawn, a mushroom is bitten, a tick is written, a stamp comes down, a slip
+   is tipped in. NOTES.md has the timings. */
+
+@keyframes draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes press {
+  0%   { opacity: 0; transform: rotate(-7deg) scale(1.6); }
+  70%  { opacity: .94; transform: rotate(-7deg) scale(.95); }
+  100% { opacity: .94; transform: rotate(-7deg) scale(1); }
+}
+@keyframes jaw {
+  0%, 100% { transform: none; }
+  40% { transform: translateY(3px) rotate(-1.2deg); }
+}
+@keyframes ink-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes written { from { clip-path: inset(-20% 100% -20% 0); } to { clip-path: inset(-20% 0 -20% 0); } }
+@keyframes tip-in {
+  from { opacity: 0; transform: translateY(14px) rotate(1.5deg); }
+  to   { opacity: 1; transform: rotate(-1.1deg); }
+}
+@keyframes come-up { from { transform: translateY(45%); } to { transform: none; } }
+
+/* Only what the reader has just done is drawn in front of them: #app carries
+   data-fresh for one render (see app.js). A state that is opened later, or by
+   its hash, arrives settled. */
+
+/* choosing: the loop is drawn in one stroke */
+[data-fresh="select"] .fig-no .pen-ring path,
+[data-fresh="sift"] .stat .pen-ring path,
+[data-fresh="trait"] .words-trait .pen-ring path,
+[data-fresh="word"] .word .pen-ring path { stroke-dasharray: 100; animation: draw .28s ease-out both; }
+
+/* the chew: three bites, a jolt of the hand with each */
+[data-fresh="chew"] .stage-fig { animation: jaw .52s ease-in-out .3s 3; }
+[data-fresh="chew"] .chew-dots i { animation: ink-in .08s both; }
+[data-fresh="chew"] .chew-dots i:nth-child(1) { animation-delay: .35s; }
+[data-fresh="chew"] .chew-dots i:nth-child(2) { animation-delay: .87s; }
+[data-fresh="chew"] .chew-dots i:nth-child(3) { animation-delay: 1.39s; }
+.crumbs { transition: opacity .08s; }
+
+/* the tick, then the points, then the words */
+[data-fresh="verdict"] .stage--lived .tick-stroke { stroke-dasharray: 100; animation: draw .42s cubic-bezier(.5, 0, .2, 1) .12s both; }
+[data-fresh="verdict"] .stage--lived .stage-points { animation: written .3s ease-out .55s both; }
+[data-fresh="verdict"] .stage--lived .stage-fate { animation: written .4s ease-out .85s both; }
+
+/* the stamp, then the words, then the slip */
+[data-fresh="verdict"] .stage--died .stage-mark { animation: press .16s cubic-bezier(.6, 0, 1, .6) .1s both; }
+[data-fresh="verdict"] .stage--died .stage-fate { animation: written .4s ease-out .3s both; }
+[data-fresh="verdict"] .stage--died .stage-forfeit { animation: written .3s ease-out .7s both; }
+[data-fresh="verdict"] .stage--died .erratum { animation: tip-in .32s ease-out .45s both; }
+
+/* the next flush comes up through the ground line */
+.sprout-fig { animation: come-up .7s cubic-bezier(.2, .7, .2, 1) backwards; }
+.sprout-fig--2 { animation-delay: .18s; }
+.sprout-fig--3 { animation-delay: .36s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0s !important;
+    transition-duration: .01ms !important;
+  }
+}

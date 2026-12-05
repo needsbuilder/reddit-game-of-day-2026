@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Probably Edible - the forager's notebook (mock-up)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!--
+  Ink marks used all over the notebook. One sprite, drawn by hand as paths.
+  mark-cross   the black pressed-cross stamp (death)
+  mark-tick    the green fountain-pen tick (survival)
+  pen-line     one loose pen or pencil stroke, stretched to any width
+  pen-arrow    the arrow on the first-visit margin note
+-->
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- Uneven ink for the large stamp: a few bare specks and a rough edge. -->
+    <filter id="ink-press" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.32" numOctaves="3" seed="11" result="grain"/>
+      <feColorMatrix in="grain" type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3.2 2.75" result="specks"/>
+      <feComposite in="SourceGraphic" in2="specks" operator="in" result="pressed"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.06" numOctaves="2" seed="4" result="warp"/>
+      <feDisplacementMap in="pressed" in2="warp" scale="3.5" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+
+    <symbol id="mark-cross" viewBox="0 0 100 100">
+      <path d="M43 7 L57 8 Q55 21 54.5 33 Q69 32 86 30 L85 47 Q69 45 54.5 44.5 Q55 67 59 93 L41 92 Q45 66 45.5 44.5 Q31 45 15 47 L14 31 Q31 33 45.5 33 Q45 21 43 7 Z"/>
+    </symbol>
+
+    <symbol id="mark-tick" viewBox="0 0 100 100">
+      <path d="M11 51 C20 54 29 63 37 75 C50 48 68 26 93 9 C73 30 57 55 43 89 C41 92 36 92 34 89 C28 75 20 63 9 56 Z"/>
+    </symbol>
+
+    <symbol id="pen-line" viewBox="0 0 100 8" preserveAspectRatio="none">
+      <path d="M1 5 C18 2.5 39 6.5 58 3.8 S88 3 99 4.6" fill="none" stroke="currentColor"
+        stroke-width="1.6" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+    </symbol>
+
+    <symbol id="pen-arrow" viewBox="0 0 40 46">
+      <path d="M30 44 C14 38 8 24 13 5 M13 5 L5 15 M13 5 L22 13" fill="none" stroke="currentColor"
+        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div id="root"></div>
+
+<script src="../_shared/specimens.js"></script>
+<script src="mock.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

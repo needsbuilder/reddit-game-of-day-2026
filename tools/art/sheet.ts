@@ -28,6 +28,7 @@ import { makeRng } from '../../src/shared/prng.ts';
 import {
   SPECIES_COUNT,
   describeSpecies,
+  traitIndices,
   species,
 } from '../../src/shared/species.ts';
 
@@ -80,6 +81,28 @@ const sample = (count: number, salt: string): number[] => {
   const ids = new Set<number>();
   while (ids.size < count) ids.add(rng.int(SPECIES_COUNT));
   return [...ids];
+};
+
+// A blind-test sample in which every value of every trait appears at least
+// twice, so the test cannot be passed (or failed) on base rates.
+const balancedSample = (count: number, salt: string): number[] => {
+  for (let attempt = 0; attempt < 5000; attempt++) {
+    const ids = sample(count, `${salt}:${attempt}`);
+    const seen = new Map<string, number>();
+    for (const id of ids) {
+      traitIndices(id).forEach((value, trait) => {
+        const key = `${trait}:${value}`;
+        seen.set(key, (seen.get(key) ?? 0) + 1);
+      });
+    }
+    const covered = [5, 4, 4, 3, 2, 3].every((size, trait) =>
+      Array.from({ length: size }, (_, value) => value).every(
+        (value) => (seen.get(`${trait}:${value}`) ?? 0) >= 2
+      )
+    );
+    if (covered) return ids;
+  }
+  return sample(count, salt);
 };
 
 const dataUri = (svg: string): string =>
@@ -204,7 +227,7 @@ const shoot = (
 
 // --- blind.png: can the six traits be read without captions? ---------------
 {
-  const ids = sample(12, 'blind');
+  const ids = balancedSample(12, 'blind');
   const cellW = 130;
   const cellH = 176;
   const cells = ids
