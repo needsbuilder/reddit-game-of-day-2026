@@ -53,8 +53,10 @@ import type { Fold, OpenedFlush } from '../engine/index.ts';
 import type { RedditPort } from '../reddit.ts';
 import type { Store, TxOutcome } from '../store.ts';
 import { describeError } from './errors.ts';
+import { contention, writeIfStill } from './persist.ts';
 import {
   DAY,
+  FORGOTTEN_FACE,
   KEYS,
   LOG,
   NAMES,
@@ -245,10 +247,6 @@ export type RowPlan<R> = { field: string; row: LogEntry } | { refused: R };
 export type Appended<R> =
   { row: LogEntry; rows: LogEntry[] } | { refused: R; rows: LogEntry[] };
 
-// A Log that keeps changing under a request this many times in a row is a
-// stampede; the request fails and its player tries again.
-const MAX_APPEND_TRIES = 12;
-
 /**
  * Append one row to a flush's Log. The seq is taken and the row published in
  * one transaction watched on the Log hash (and on `alsoWatch`): the counter,
@@ -260,7 +258,10 @@ const MAX_APPEND_TRIES = 12;
  * `plan` is given the rows as they stand (seq order) and the seq the row
  * would take, and answers the field and row to write, or a refusal. If
  * somebody else's row lands between the read and the commit, the commit
- * fails and the row is planned again on the new Log. A field that is there
+ * fails and the row is planned again on the new Log, after a short random
+ * wait (persist.ts, contention), for about five seconds; a Log that will not
+ * hold still that long is GameError 'busy', and the player's client tries
+ * again. A field that is there
  * already (an old-timer's tasting another request wrote) is not written
  * again: that row is answered.
  *
@@ -268,7 +269,7 @@ const MAX_APPEND_TRIES = 12;
  * counts as written if it holds exactly this row.
  */
 export const appendRow = async <R>(
-  store: Store,
+  deps: Pick<Deps, 'store' | 'sleep'>,
   cfg: Cfg,
   day: number,
   flush: number,
@@ -276,8 +277,10 @@ export const appendRow = async <R>(
   plan: (rows: LogEntry[], seq: number) => Promise<RowPlan<R>> | RowPlan<R>,
   alsoWatch: readonly string[] = []
 ): Promise<Appended<R>> => {
+  const { store } = deps;
   const key = KEYS.log(day, flush);
-  for (let attempt = 1; ; attempt++) {
+  const again = contention(deps, `the Log of day ${day} flush ${flush}`);
+  for (;;) {
     // Filled in by the transaction's plan.
     const seen: {
       rows: LogEntry[];
@@ -345,9 +348,7 @@ export const appendRow = async <R>(
       return { row: decided.row, rows: [...seen.rows, decided.row] };
     }
     if (outcome === 'conflict' || decided === null) {
-      if (attempt >= MAX_APPEND_TRIES) {
-        throw new Error(`the Log of day ${day} flush ${flush} kept changing`);
-      }
+      await again();
       continue;
     }
     if ('refused' in decided) {
@@ -386,7 +387,7 @@ const appendOldTimer = async (
   const key = { salt: patch.cfg.salt, day: patch.day, flush: view.flush };
   const pagesKey = KEYS.pages(patch.day);
   return appendRow<'closed' | 'none'>(
-    store,
+    deps,
     patch.cfg,
     patch.day,
     view.flush,
@@ -573,8 +574,32 @@ const closeFlush = async (
     namesKey,
     dayTtlSeconds(patch.cfg.launch, day, now)
   );
-  await store.hSet(namesKey, {
-    [NAMES.honours(view.flush)]: JSON.stringify(honourNamesOf(view.fold, page)),
+  // Compared and written in one transaction on the day's names: an entry
+  // that is there already (written by another closing request, or stripped
+  // by a forget since) is never written over, and a forager who has taken
+  // their name out of the Log (forget.ts) loses it here as a forget would
+  // take it off (the deed stays, told as a forager's), however old the fold
+  // this request read. A forget that lands between the read and the commit
+  // makes the commit fail and the names be decided again.
+  const field = NAMES.honours(view.flush);
+  const won = honourNamesOf(view.fold, page);
+  await writeIfStill(deps, namesKey, (names) => {
+    if (names[field] !== undefined) return null;
+    const signed = (who: Who | null): Who | null =>
+      who !== null && names[NAMES.forager(who.uid)] === FORGOTTEN_FACE
+        ? null
+        : who;
+    const honours: HonourNames = {
+      canary: signed(won.canary),
+      calledIt: signed(won.calledIt),
+    };
+    return [
+      {
+        op: 'hSet',
+        key: namesKey,
+        fieldValues: { [field]: JSON.stringify(honours) },
+      },
+    ];
   });
   await store.hSet(KEYS.day(day), { [closedField]: '1' });
   meta[closedField] = '1';

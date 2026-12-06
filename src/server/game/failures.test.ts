@@ -299,8 +299,10 @@ test('a share survives a failure at any store call', async () => {
       world,
       act: () => world.game.share(reqOf(world, ann)),
       settle: async () => {
-        // Past the lock, and past the minute a claim on the share is held.
-        world.clock.now += 61_000;
+        // Past the lock, and past the tick that settles a claim its own
+        // request could not (share.ts, sweepUnsure).
+        world.clock.now += 30 * MINUTE;
+        await world.game.ensureToday(world.clock.now);
         const retry = await world.game.share(reqOf(world, ann));
         assert.ok(['ok', 'already-shared'].includes(retry.share.verdict));
         assert.equal(sittingIn(retry.state).shared, true);

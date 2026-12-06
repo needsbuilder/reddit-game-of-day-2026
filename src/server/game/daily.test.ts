@@ -298,18 +298,18 @@ test('a share is a reply under the pinned comment, once, in a line the server wr
     sittingIn((await game.patch(reqOf(world, bob))).state).shared,
     false
   );
-  // And one that was started and never heard of again counts as made:
-  // nobody can say whether Reddit took it, and two replies are worse than
-  // none.
-  world.clock.now += 61_000;
+  // And one that was started and never heard of again still holds the
+  // share (two replies are worse than none), but never reads as shared:
+  // nothing confirmed it.
+  world.clock.now += 61 * 60_000;
   assert.equal(
     (await game.share(reqOf(world, bob))).share.verdict,
-    'already-shared'
+    'in-flight'
   );
-  assert.equal(
-    sittingIn((await game.patch(reqOf(world, bob))).state).shared,
-    true
-  );
+  const held = sittingIn((await game.patch(reqOf(world, bob))).state);
+  assert.equal(held.shared, false);
+  assert.equal(held.sharePending, true);
+  assert.equal(held.canShare, false);
   assert.equal(reddit.comments.length, 2);
 });
 
@@ -347,7 +347,17 @@ test('a reply Reddit took is never made twice, whatever the store does next', as
     } else {
       await assert.rejects(game.share(reqOf(made, ann)));
     }
-    made.clock.now += 61_000;
+    if (ms === 60_000) {
+      // The reply's id never landed: the claim holds the share, reads as in
+      // flight, and the tick finds the reply in the thread and records it.
+      made.clock.now += 61_000;
+      const held = await game.share(reqOf(made, ann));
+      assert.equal(held.share.verdict, 'in-flight');
+      assert.equal(sittingIn(held.state).shared, false);
+      assert.equal(sittingIn(held.state).sharePending, true);
+      made.clock.now += 30 * 60_000;
+      await game.ensureToday(made.clock.now);
+    }
     const again = await game.share(reqOf(made, ann));
     assert.equal(again.share.verdict, 'already-shared');
     assert.equal(sittingIn(again.state).shared, true);

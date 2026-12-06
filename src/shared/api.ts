@@ -177,12 +177,24 @@ export type SittingState = {
    * still eat. The practice flush says nothing about a real one.
    */
   practiceRule: { rule: Rule; sentence: string } | null;
-  /** Has replied under the pinned comment today. */
+  /**
+   * Has replied under the pinned comment today, and the reply is confirmed:
+   * the game holds its id (or held it, and the reply was deleted since).
+   */
   shared: boolean;
+  /**
+   * A reply of theirs has been asked for and is not confirmed yet: it is
+   * being posted, or Reddit lost its answer and the game is still checking
+   * the thread (ShareOutcome 'in-flight'). The day's share is held meanwhile
+   * (canShare is false). Say the reply is being posted, never that it was
+   * shared. Always false for a guest.
+   */
+  sharePending: boolean;
   /**
    * The Share button may be offered: a logged-in player with something to
    * share (a bite or a call), not shared yet, no reply of theirs being
-   * posted right now, today's pinned comment is up and pinned, and Reddit
+   * posted or checked (sharePending), today's pinned comment is up and
+   * pinned (a moderator has not unpinned it), and Reddit
    * is not currently posting replies under the app's name instead of the
    * player's (see ShareOutcome 'not-as-you'), and sharing is switched on for
    * this viewer (see ShareOutcome 'off'). Always false for a guest.
@@ -342,17 +354,19 @@ export type CallResponse =
 
 /**
  * The share reply is a fixed result line the server writes from the Log
- * (patch number, bites, lived or died, points, streak): no text of the
- * player's. A refusal by Reddit is the error 'share-refused', not a verdict.
+ * (patch number, how many eaten and whether they lived or died, whether
+ * they called it and were right, points, streak): no text of the player's.
  * 'in-flight': a reply of theirs is being posted right now, or Reddit lost
- * its answer to this one and the game could not yet read the thread to find
+ * its answer to this one (or refused it) and the game could not yet read the
+ * thread to find
  * out whether it was made (a later tick settles it: recorded as shared if it
- * is up under their name, given back if it is not). 'already-shared' also
- * covers a reply that was started and never confirmed: one reply a day at
- * most, never two.
+ * is up under their name, given back if it is not). sitting.sharePending
+ * reads true until then. An unconfirmed claim is always 'in-flight', never
+ * 'already-shared': one reply a day at most, never two.
  * 'no-thread': today's pinned comment is not up, or not pinned (Reddit said
- * so just now). Nothing was posted; the game pins it again within the half
- * hour.
+ * so just now). Nothing was posted. A comment the game could not pin yet is
+ * tried again within the half hour; one a moderator unpinned stays unpinned
+ * until a moderator pins it again or uses "Open today's patch".
  * 'not-as-you': Reddit posted the reply under the app's name rather than the
  * player's (it does so until the player, or the app, may post for them), so
  * the server deleted it at once (should that fail, a later tick deletes it).

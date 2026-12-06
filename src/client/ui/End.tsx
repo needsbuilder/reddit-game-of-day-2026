@@ -7,6 +7,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
+import { shareHeld } from '../view/model.ts';
 import type { Account, Figure, Tally as TallyData } from '../view/model.ts';
 import { Count, count, plural, shortName } from '../words.ts';
 import { fateMark } from './helpers.ts';
@@ -217,7 +218,9 @@ export const EndCard = ({
   const lifeList = useRef<HTMLButtonElement | null>(null);
   const died = account.fate === 'died';
   const cracked = crackedWords(account);
-  const shareLine = account.shared ? 'shared' : share;
+  // The server's word wins over the tap's: a confirmed reply reads as shared,
+  // and one still being posted or checked reads as in flight, never shared.
+  const shareLine: ShareLine = shareHeld(account) ?? share;
   // Before any tap that can post, in print: the very line, and whose name
   // it goes under (Share it, Try again, Ask again).
   const preview =

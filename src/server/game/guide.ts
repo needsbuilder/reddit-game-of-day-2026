@@ -21,6 +21,7 @@ import {
   parseLifeValue,
   parsePageRecord,
 } from './records.ts';
+import { unnamerFor } from './state.ts';
 
 /** Every species the player has eaten, newest first. Empty for guests. */
 export const lifeList = async (
@@ -103,7 +104,8 @@ export const guideLines = async (
 export const dayGuide = async (
   deps: Deps,
   day: number,
-  now: number
+  now: number,
+  viewerUid: string | null
 ): Promise<DayGuide> => {
   const { store } = deps;
   const cfg = await ensureCfg(deps, now);
@@ -132,7 +134,7 @@ export const dayGuide = async (
   return {
     day,
     date: dateOfDay(cfg.launch, day),
-    pages: pagesOf(day, stored, names),
+    pages: pagesOf(day, stored, names, unnamerFor(cfg.salt, day, viewerUid)),
     unsolved,
   };
 };

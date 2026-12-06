@@ -33,7 +33,7 @@ import {
 import type { ViewerId } from '../reddit.ts';
 import { describeError } from './errors.ts';
 import { practiceOf, seatGuest } from './guest.ts';
-import { DAY, KEYS, NAMES, PAGES, PLACEHOLDER, SIT } from './keys.ts';
+import { DAY, FORAGER, KEYS, NAMES, PAGES, PLACEHOLDER, SIT } from './keys.ts';
 import { loadPatch } from './patch.ts';
 import type { Deps, Patch } from './patch.ts';
 import {
@@ -62,8 +62,12 @@ import {
   playerSittingState,
   sittingState,
   streakState,
+  unnameFlush,
+  unnamePage,
+  unnamerFor,
   weekdayName,
 } from './state.ts';
+import type { Unnamer } from './state.ts';
 
 /** What every request brings with it. */
 export type Req = {
@@ -79,11 +83,15 @@ export type Req = {
 
 const BOARD_SIZE = 10;
 
-/** A day's stored pages (pages:{d}, read whole), oldest first, with their honours' names. */
+/**
+ * A day's stored pages (pages:{d}, read whole), oldest first, with their
+ * honours' names as `unname` lets the viewer see them.
+ */
 export const pagesOf = (
   day: number,
   stored: Record<string, string>,
-  names: Record<string, string>
+  names: Record<string, string>,
+  unname: Unnamer
 ): Page[] => {
   const records: PageRecord[] = [];
   for (const text of Object.values(stored)) {
@@ -93,7 +101,14 @@ export const pagesOf = (
   return records
     .sort((a, b) => a.flush - b.flush)
     .map((record) =>
-      pageOf(day, record, parseHonourNames(names[NAMES.honours(record.flush)]))
+      unnamePage(
+        pageOf(
+          day,
+          record,
+          parseHonourNames(names[NAMES.honours(record.flush)])
+        ),
+        unname
+      )
     );
 };
 
@@ -170,6 +185,8 @@ export type Reading = {
   state: PatchState;
   /** A logged-in viewer's seat, exactly as the state shows it. */
   seat: Seat | null;
+  /** Who this viewer may be shown (forgotten foragers under their handle). */
+  unname: Unnamer;
 };
 
 /**
@@ -185,6 +202,8 @@ export const readFull = async (
   const patch = await loadPatch(deps, req.now);
   const { cfg, day, meta, open } = patch;
   const { viewer } = req;
+  // A forgotten forager's account id reaches nobody but themselves.
+  const unname = unnamerFor(cfg.salt, day, viewer?.uid ?? null);
 
   // Every flush before the open one is closed and has its page.
   const [names, counts, records] = await Promise.all([
@@ -236,7 +255,7 @@ export const readFull = async (
           );
         }
       }
-      const share = shareStanding(shareMark, req.now);
+      const share = shareStanding(shareMark);
       // Where the reply would go is up and pinned, Reddit is not posting
       // replies under the app's name just now (share.ts), and the switch is
       // on for this player: read last, and only if all the rest says yes.
@@ -279,6 +298,7 @@ export const readFull = async (
         call: null,
         mayCall: false,
         shared: false,
+        sharePending: false,
         canShare: false,
         shareText: null,
       });
@@ -303,20 +323,23 @@ export const readFull = async (
     .filter(({ member }) => member !== PLACEHOLDER)
     .slice(0, BOARD_SIZE);
 
-  const flush = flushState(open, patch.closing);
+  const flush = unnameFlush(flushState(open, patch.closing), unname);
   const pages = records.map((record) =>
-    pageOf(day, record, parseHonourNames(names[NAMES.honours(record.flush)]))
+    unnamePage(
+      pageOf(day, record, parseHonourNames(names[NAMES.honours(record.flush)])),
+      unname
+    )
   );
   // The day's running totals, as of the latest page.
   const before = records[records.length - 1]?.dayTotals ?? NO_TOTALS;
   const faceOf = (uid: string) => parseFace(names[NAMES.forager(uid)]);
   const board: BoardRow[] = top.map(({ member, score }) => ({
-    uid: member,
-    name: faceOf(member)?.name ?? 'a forager',
+    ...unname({ uid: member, name: faceOf(member)?.name ?? FORAGER }),
     points: score,
   }));
 
-  // Avatars only for the foragers this state shows.
+  // Avatars only for the foragers this state shows, keyed as it shows them:
+  // a handle has no face (a forgotten forager's avatar is gone anyway).
   const shown = new Set<string>();
   for (const line of [...flush.seeds, ...flush.log]) shown.add(line.who.uid);
   for (const row of board) shown.add(row.uid);
@@ -373,7 +396,7 @@ export const readFull = async (
     faces,
     board,
   };
-  return { state, seat };
+  return { state, seat, unname };
 };
 
 /** The complete state for one viewer, as of now. */

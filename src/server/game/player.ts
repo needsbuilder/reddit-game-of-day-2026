@@ -284,31 +284,26 @@ const lastRowAt = (fold: FlushView['fold'], uid: string): number => {
 
 /**
  * The player foraged just now without a Log row of it (sat down, shared):
- * their record and life list live KEEP_DAYS from now. Under the lock (a
- * share) the record itself says so; without it (sitting down) only the
- * expiries are renewed, and the sitting record's time is what the next
- * catch-up counts from.
+ * their record says so (foragedAt), so that it and the life list live
+ * KEEP_DAYS from now, and no later catch-up can count from an older forage
+ * and move the record's expiry back. THE CALLER HOLDS THE PLAYER'S LOCK:
+ * every write of the record is made under it.
  */
 export const renewForager = async (
   deps: Deps,
   uid: string,
-  now: number,
-  locked: boolean
+  now: number
 ): Promise<void> => {
   const { store } = deps;
-  if (locked) {
-    const text = await store.get(KEYS.user(uid));
-    if (text !== undefined) {
-      const user = parseUserState(text);
-      await writeUser(
-        deps,
-        uid,
-        { ...user, foragedAt: Math.max(user.foragedAt, now) },
-        now
-      );
-    }
-  } else {
-    await store.expire(KEYS.user(uid), USER_TTL_SECONDS);
+  const text = await store.get(KEYS.user(uid));
+  if (text !== undefined) {
+    const user = parseUserState(text);
+    await writeUser(
+      deps,
+      uid,
+      { ...user, foragedAt: Math.max(user.foragedAt, now) },
+      now
+    );
   }
   await store.expire(KEYS.life(uid), USER_TTL_SECONDS);
 };

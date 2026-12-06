@@ -20,6 +20,7 @@ import {
   landingFor,
   logRows,
   pastResultOf,
+  shareHeld,
   sittingDone,
   tallyOf,
 } from './model.ts';
@@ -68,6 +69,7 @@ const sitting = (over: Partial<SittingState> = {}): SittingState => ({
   callStanding: null,
   practiceRule: null,
   shared: false,
+  sharePending: false,
   canShare: false,
   shareText: null,
   ...over,
@@ -465,6 +467,19 @@ test('the share line is printed only where Share is offered', () => {
     })
   );
   assert.equal(guest?.shareText, null);
+});
+
+test('a share held and not confirmed reads as in flight, never as shared', () => {
+  const held = accountOf(state({ sitting: sitting({ sharePending: true }) }));
+  assert.ok(held !== null);
+  assert.equal(held.shared, false);
+  assert.equal(shareHeld(held), 'in-flight');
+  const done = accountOf(state({ sitting: sitting({ shared: true }) }));
+  assert.ok(done !== null);
+  assert.equal(shareHeld(done), 'shared');
+  const none = accountOf(state({ sitting: sitting() }));
+  assert.ok(none !== null);
+  assert.equal(shareHeld(none), null);
 });
 
 test("a wrong call's row carries what it cost", () => {

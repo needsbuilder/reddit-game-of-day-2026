@@ -151,9 +151,10 @@ export type Today = {
   /**
    * What a moderator's menu tap lifted a removal's hold from, so the menu
    * can say it was made again: 'post' (the post, and its pinned comment
-   * with it), 'comment', or null when nothing was held.
+   * with it), 'comment', 'pin' (a comment a moderator had unpinned, pinned
+   * again), or null when nothing was held.
    */
-  remade: 'post' | 'comment' | null;
+  remade: 'post' | 'comment' | 'pin' | null;
 };
 
 /**
@@ -198,7 +199,11 @@ const ensurePost = async (
 };
 
 // The day's comment under the post, pinned. false: not there or not pinned
-// yet, and the next run goes on with it.
+// yet, and the next run goes on with it. A comment a moderator unpinned
+// (DAY.unpinned, written by share.ts when Reddit said so) is never pinned
+// again by a robot: it counts as pinned once Reddit says it is stickied
+// again (a moderator pinned it back), and the moderators' menu clears the
+// mark before this runs (ensureToday).
 const ensurePinned = async (
   deps: Deps,
   key: string,
@@ -226,6 +231,12 @@ const ensurePinned = async (
   }
 
   if (meta[DAY.pinned] === '1') return true;
+  if (meta[DAY.unpinned] === commentId) {
+    if (!(await reddit.stillPinned(commentId))) return false;
+    await store.hSet(key, { [DAY.pinned]: '1' });
+    await store.hDel(key, [DAY.unpinned]);
+    return true;
+  }
   const tries = Number(meta[DAY.pinTries] ?? '0');
   if (!(tries < MAX_PIN_TRIES)) return false;
   await store.hIncrBy(key, DAY.pinTries, 1);
@@ -291,10 +302,13 @@ export const ensureToday = async (
   const key = KEYS.day(day);
   let remade: Today['remade'] = null;
   if (asker === 'menu') {
-    // On purpose: whatever a moderator's removal held is made again.
+    // On purpose: whatever a moderator's removal held is made again, and a
+    // comment a moderator unpinned is pinned again.
     if (patch.meta[DAY.postHeld] !== undefined) remade = 'post';
     else if (patch.meta[DAY.commentHeld] !== undefined) remade = 'comment';
-    await store.hDel(key, [DAY.postHeld, DAY.commentHeld]);
+    else if (patch.meta[DAY.unpinned] !== undefined) remade = 'pin';
+    await store.hDel(key, [DAY.postHeld, DAY.commentHeld, DAY.unpinned]);
+    if (remade === 'pin') await store.hSet(key, { [DAY.pinTries]: '0' });
   }
 
   try {

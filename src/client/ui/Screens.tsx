@@ -423,7 +423,8 @@ export const PrivacyNote = () => (
       <p className="note-para">
         <span className="note-lead">Where it shows.</span> Your name and avatar
         stand beside your entries in the Log, on today’s board and in the
-        honours of the Field Guide, for anyone who opens the game here.
+        honours of the Field Guide, for anyone who opens the game here. The page
+        is also sent your Reddit user id beside them, to tell foragers apart.
       </p>
       <p className="note-para">
         <span className="note-lead">For how long.</span> Thirty days from the
@@ -433,8 +434,9 @@ export const PrivacyNote = () => (
       <p className="note-para">
         <span className="note-lead">Taking it out.</span> “Take my name out of
         the Log”, under your life list, takes your name and face out of
-        everything still kept, at once; your numbers stay, under “a forager”.
-        Deleting your Reddit account removes it all within thirty days.
+        everything still kept, at once; your numbers stay, under “a forager”,
+        and nobody else is sent your user id beside them. Deleting your Reddit
+        account removes it all within thirty days.
       </p>
       <p className="note-para">
         <span className="note-lead">What never happens.</span> Nothing is sent
@@ -444,8 +446,10 @@ export const PrivacyNote = () => (
         <span className="note-lead">What the Log holds.</span> No words a
         forager typed: names and avatars are Reddit’s own, and can be reported
         on Reddit; calls are made from the printed words. Share posts one reply
-        in your name, and only when you tap it; you can delete it on Reddit like
-        any comment.
+        in your name, and only when you tap it. It holds your result and nothing
+        else: the patch number, how many you ate and whether you lived or died,
+        whether you called the rule and whether you were right, your points and
+        your streak. You can delete it on Reddit like any comment.
       </p>
     </div>
   </section>

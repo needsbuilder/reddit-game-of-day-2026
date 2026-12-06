@@ -110,6 +110,7 @@ const commentFields = (meta: Record<string, string>): string[] => [
   DAY.comment,
   DAY.pinned,
   DAY.pinTries,
+  DAY.unpinned,
   ...claimsOn(meta, DAY.comment),
 ];
 
@@ -131,7 +132,7 @@ export const postDeleted = async (
   // with it. With the claims gone, the next run posts at once instead of
   // looking on Reddit first (where the deleted post might still be listed),
   // unless a moderator's removal holds the day.
-  const done = await writeIfStill(deps.store, key, (meta) => {
+  const done = await writeIfStill(deps, key, (meta) => {
     if (meta[DAY.post] !== postId) return null;
     return [
       {
@@ -173,7 +174,7 @@ export const commentDeleted = async (
   const pinnedDay = await dayHolding(deps, today, DAY.comment, commentId);
   if (pinnedDay !== null) {
     const key = KEYS.day(pinnedDay);
-    const done = await writeIfStill(store, key, (meta) => {
+    const done = await writeIfStill(deps, key, (meta) => {
       if (meta[DAY.comment] !== commentId) return null;
       return [
         { op: 'hDel', key, fields: commentFields(meta) },

@@ -3,7 +3,10 @@
 // others, for every day still kept (KEEP_DAYS):
 //   - their Log rows are signed FORAGER instead of their name (the uid stays
 //     in the row: it is what ties the player's own sitting and numbers to
-//     it, and it expires with the day like everything else);
+//     it, and it expires with the day like everything else). A row, board
+//     line or honour signed FORAGER is sent to anyone but the player under
+//     an opaque handle for the day instead of the uid (state.ts,
+//     unnamerFor);
 //   - their name and avatar for the day (names:{d} u:{uid}) become
 //     { name: FORAGER, avatar: null }, which the board shows as "a forager"
 //     and which tells the game to sign the rest of that day's rows FORAGER
@@ -23,6 +26,7 @@ import type { Who } from '../../shared/log.ts';
 import type { TxWrite } from '../store.ts';
 import {
   FORAGER,
+  FORGOTTEN_FACE,
   KEEP_DAYS,
   KEYS,
   LOG,
@@ -39,8 +43,7 @@ import type { Cfg } from './records.ts';
 import { readFull, readState } from './read.ts';
 import type { Req } from './read.ts';
 
-/** The face of a forager who took their name out. */
-export const FORGOTTEN_FACE = JSON.stringify({ name: FORAGER, avatar: null });
+export { FORGOTTEN_FACE } from './keys.ts';
 
 // One day: the rows of the player's sitting, the honours, the face. Answers
 // how many entries (rows and honours) it changed.
@@ -62,7 +65,7 @@ const forgetDay = async (
   if (record !== null) {
     const key = KEYS.log(day, record.flush);
     const count = { rows: 0 };
-    await writeIfStill(store, key, (raw) => {
+    await writeIfStill(deps, key, (raw) => {
       const fieldValues: Record<string, string> = {};
       for (const [field, text] of Object.entries(raw)) {
         if (field === LOG.counter) continue;
@@ -91,7 +94,7 @@ const forgetDay = async (
     await expiringHash(store, namesKey, dayTtlSeconds(cfg.launch, day, now));
   }
   const count = { honours: 0 };
-  await writeIfStill(store, namesKey, (hash) => {
+  await writeIfStill(deps, namesKey, (hash) => {
     if (Object.keys(hash).length === 0) return null;
     const fieldValues: Record<string, string> = {};
     const face = NAMES.forager(uid);

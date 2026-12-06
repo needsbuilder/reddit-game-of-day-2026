@@ -275,7 +275,7 @@ test('a comment that was never pinned is no thread to share under', async () => 
   assert.equal((await world.game.share(reqOf(world, ann))).share.verdict, 'ok');
 });
 
-test('a moderator unpins the comment: no share until the tick pins it again', async () => {
+test("a moderator's unpin is respected: no robot pins it again, and no share goes under it", async () => {
   const world = await ready('ann');
   const ann = player('ann');
   const comment = world.store.peekHash(KEYS.day(1))[DAY.comment];
@@ -285,9 +285,51 @@ test('a moderator unpins the comment: no share until the tick pins it again', as
   assert.equal(out.share.verdict, 'no-thread');
   assert.deepEqual(replies(world), []);
   assert.equal(world.store.peekHash(KEYS.day(1))[DAY.pinned], undefined);
+  assert.equal(world.store.peekHash(KEYS.day(1))[DAY.unpinned], comment);
   assert.equal(sittingIn(out.state).canShare, false);
+  // A day of ticks and taps: it stays unpinned, and nothing is posted.
+  for (let tick = 0; tick < 8; tick++) {
+    world.clock.now += 30 * MINUTE;
+    assert.equal((await world.game.ensureToday(world.clock.now)).pinned, false);
+    assert.equal(
+      (await world.game.share(reqOf(world, ann))).share.verdict,
+      'no-thread'
+    );
+  }
+  assert.equal(
+    world.reddit.comments.find((c) => c.id === comment)?.sticky,
+    false
+  );
+  assert.deepEqual(replies(world), []);
+
+  // A moderator pins it again by hand: the next tick counts it as pinned.
+  await world.reddit.sticky(comment);
   world.clock.now += 30 * MINUTE;
   assert.equal((await world.game.ensureToday(world.clock.now)).pinned, true);
+  assert.equal(world.store.peekHash(KEYS.day(1))[DAY.unpinned], undefined);
+  assert.equal((await sittingOf(world, ann)).canShare, true);
+  assert.equal((await world.game.share(reqOf(world, ann))).share.verdict, 'ok');
+});
+
+test("the moderators' menu pins an unpinned comment again on purpose", async () => {
+  const world = await ready('ann');
+  const ann = player('ann');
+  const comment = world.store.peekHash(KEYS.day(1))[DAY.comment];
+  assert.ok(comment !== undefined);
+  world.reddit.unpin(comment);
+  assert.equal(
+    (await world.game.share(reqOf(world, ann))).share.verdict,
+    'no-thread'
+  );
+  world.clock.now += 30 * MINUTE;
+  assert.equal((await world.game.ensureToday(world.clock.now)).pinned, false);
+  const today = await world.game.ensureToday(world.clock.now, 'menu');
+  assert.equal(today.pinned, true);
+  assert.equal(today.remade, 'pin');
+  assert.equal(
+    world.reddit.comments.find((c) => c.id === comment)?.sticky,
+    true
+  );
   assert.equal((await world.game.share(reqOf(world, ann))).share.verdict, 'ok');
 });
 

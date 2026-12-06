@@ -14,7 +14,9 @@
 //     switch stays off, or open to named testers, until then;
 //   - today's pinned comment is known AND marked pinned, and Reddit says it
 //     is still stickied just now (a moderator may have unpinned it). If not,
-//     'no-thread', and the pinned mark is dropped so the tick pins it again.
+//     'no-thread', and the comment is marked as unpinned by a moderator
+//     (DAY.unpinned): nothing pins it again by itself, so Share stays off
+//     for the day unless a moderator pins it again or uses the menu.
 //
 // The reply is asked for as the player (runAs USER). Should Reddit post it
 // under the app account's name anyway, a score comment from the app account
@@ -34,19 +36,25 @@
 //
 // The share runs under the player's lock. A 'pending:{ms}' mark claims it
 // before Reddit is asked, and is replaced by the reply's id once the reply is
-// known to be the player's.
+// known to be the player's. A claim is never shown as shared: it reads as in
+// flight until it holds the reply's id (records.ts, shareStanding).
+//
+// The claim is written down in `unsure` for the tick before Reddit is asked
+// (and the share goes no further if it cannot be), and crossed off once the
+// request has settled it. So a claim whose request died, or whose reply's id
+// the store would not take, is still settled: the tick reads the thread and
+// settles it as below (sweepUnsure).
 //
 // When the call to Reddit throws, nobody knows yet whether the reply was
 // made: the answer can be lost after Reddit took it. The claim is NOT given
 // back blindly. The pinned comment's replies are read: a reply with exactly
 // this line under the player's name is recorded as their share; one under
 // the app's name is deleted as above and the claim given back. With none in
-// the listing, or with no listing at all, the claim stays (it reads as
-// shared after a minute, records.ts, shareStanding), because a listing can
-// lag behind a reply Reddit took, and the question is written down in
-// `unsure` for the tick, which reads the thread again once it has had time
-// and settles it the same way (sweepUnsure). One reply a day at most,
-// never two, and never one under the app's name left up unnoticed.
+// the listing, or with no listing at all, the claim stays, because a listing
+// can lag behind a reply Reddit took, and its note in `unsure` stays for the
+// tick, which reads the thread again once it has had time and settles it the
+// same way. One reply a day at most, never two, and never one under the
+// app's name left up unnoticed.
 
 import type { PatchState, ShareOutcome } from '../../shared/api.ts';
 import { sittingOf } from '../engine/index.ts';
@@ -106,6 +114,11 @@ const DAY_MS = 86_400_000;
 // An unsure share whose thread shows no reply this long after it was tried
 // is given back: Reddit did not take it.
 const UNSURE_SETTLE_MS = 5 * 60_000;
+
+// How long a note in `unsure` may stand, whatever its thread says: an hour
+// inside the hash's two days, so that the half-hourly tick drops it before
+// two days have passed even while other notes keep the hash itself alive.
+const UNSURE_KEEP_MS = UNSURE_TTL_SECONDS * 1000 - 3_600_000;
 
 const utcDate = (now: number): string =>
   new Date(now).toISOString().slice(0, 10);
@@ -224,7 +237,7 @@ const releaseClaim = async (
   uid: string
 ): Promise<void> => {
   const field = SIT.share(uid);
-  await writeIfStill(deps.store, KEYS.sittings(day), (hash) =>
+  await writeIfStill(deps, KEYS.sittings(day), (hash) =>
     hash[field]?.startsWith('pending:') === true
       ? [{ op: 'hDel', key: KEYS.sittings(day), fields: [field] }]
       : null
@@ -244,35 +257,52 @@ const findReply = (replies: Reply[], line: string, name: string): Found => {
   return stray === undefined ? { none: true } : { stray };
 };
 
-// Write a share down for the tick to settle. Never throws.
+// The field of a share's note in `unsure`.
+const unsureField = (day: number, uid: string): string => `${day}:${uid}`;
+
+// Write a claim down for the tick to settle, before Reddit is asked. The
+// hash has its expiry before the note that names the player goes in.
 const noteUnsure = async (
   deps: Deps,
   patch: Pick<Patch, 'day'>,
   uid: string,
   unsure: UnsureShare
 ): Promise<void> => {
+  await expiringHash(deps.store, KEYS.unsure, UNSURE_TTL_SECONDS);
+  await persist(deps, () =>
+    deps.store.hSet(KEYS.unsure, {
+      [unsureField(patch.day, uid)]: JSON.stringify(unsure),
+    })
+  );
+  await deps.store.expire(KEYS.unsure, UNSURE_TTL_SECONDS);
+};
+
+// The request settled its claim itself: its note is crossed off. Never
+// throws: a note left behind is settled by the tick the same way.
+const crossOff = async (
+  deps: Deps,
+  day: number,
+  uid: string
+): Promise<void> => {
   try {
-    await expiringHash(deps.store, KEYS.unsure, UNSURE_TTL_SECONDS);
-    await persist(deps, () =>
-      deps.store.hSet(KEYS.unsure, {
-        [`${patch.day}:${uid}`]: JSON.stringify(unsure),
-      })
-    );
-    await deps.store.expire(KEYS.unsure, UNSURE_TTL_SECONDS);
+    await deps.store.hDel(KEYS.unsure, [unsureField(day, uid)]);
   } catch (error) {
     console.error(
-      `[share] AN UNCONFIRMED SHARE WAS NOT WRITTEN DOWN (thread ${unsure.thread}): ${describeError(error)}`
+      `[share] a settled share's note stays for the tick: ${describeError(error)}`
     );
   }
 };
 
 /**
- * Settle the shares whose answer Reddit lost and whose thread could not be
- * read at the time (KEYS.unsure). Run by every tick. Each is looked up in
- * its thread: the player's reply is recorded as their share, one under the
- * app's name is deleted (and the share given back), and none, a few minutes
- * on, gives the share back. One whose thread cannot be read stays for the
- * next tick.
+ * Settle the claims their own requests did not (KEYS.unsure): a lost answer,
+ * an unreadable thread, a request that died. Run by every tick. Each is
+ * looked up in its thread: the player's reply is recorded as their share,
+ * one under the app's name is deleted (and the share given back), and none,
+ * a few minutes on, gives the share back. One whose thread cannot be read
+ * stays for the next tick, but no note is kept past UNSURE_KEEP_MS, whatever
+ * the thread says: it then goes, and its claim stays as it is, which is what
+ * the hash's own expiry would do (its day is over, so nothing can be shared
+ * on it any more).
  */
 export const sweepUnsure = async (deps: Deps, now: number): Promise<void> => {
   const { store } = deps;
@@ -287,6 +317,13 @@ export const sweepUnsure = async (deps: Deps, now: number): Promise<void> => {
     }
     const day = Number(match[1]);
     const uid = match[2] ?? '';
+    if (now - unsure.at >= UNSURE_KEEP_MS) {
+      console.error(
+        `[share] an unconfirmed share of day ${day} was never settled: its note is dropped`
+      );
+      await store.hDel(KEYS.unsure, [field]);
+      continue;
+    }
     let replies: Reply[];
     try {
       replies = await deps.reddit.repliesTo(unsure.thread);
@@ -300,7 +337,7 @@ export const sweepUnsure = async (deps: Deps, now: number): Promise<void> => {
     if ('mine' in found) {
       const key = KEYS.sittings(day);
       const shareField = SIT.share(uid);
-      await writeIfStill(store, key, (hash) =>
+      await writeIfStill(deps, key, (hash) =>
         hash[shareField]?.startsWith('pending:') === true
           ? [{ op: 'hSet', key, fieldValues: { [shareField]: found.mine.id } }]
           : null
@@ -320,23 +357,28 @@ export const sweepUnsure = async (deps: Deps, now: number): Promise<void> => {
   }
 };
 
-// Today's pinned comment is not pinned after all: drop the mark, while it is
-// still this comment's, so that the tick pins it again. Never throws.
-const dropPinnedMark = async (
+// Today's pinned comment is not pinned after all: a moderator unpinned it.
+// While it is still this comment's, the pinned mark goes and the unpin is
+// written down, so that no robot pins it again (daily.ts, ensurePinned).
+// Never throws.
+const markUnpinned = async (
   deps: Deps,
   day: number,
   thread: string
 ): Promise<void> => {
   const key = KEYS.day(day);
   try {
-    await writeIfStill(deps.store, key, (meta) =>
-      meta[DAY.comment] === thread && meta[DAY.pinned] !== undefined
-        ? [{ op: 'hDel', key, fields: [DAY.pinned] }]
+    await writeIfStill(deps, key, (meta) =>
+      meta[DAY.comment] === thread
+        ? [
+            { op: 'hDel', key, fields: [DAY.pinned] },
+            { op: 'hSet', key, fieldValues: { [DAY.unpinned]: thread } },
+          ]
         : null
     );
   } catch (error) {
     console.error(
-      `[share] the pinned mark was not dropped: ${describeError(error)}`
+      `[share] the moderator's unpin was not written down: ${describeError(error)}`
     );
   }
 };
@@ -387,7 +429,7 @@ const tryShare = async (
 
   const key = KEYS.sittings(patch.day);
   const field = SIT.share(viewer.uid);
-  const standing = shareStanding(await store.hGet(key, field), req.now);
+  const standing = shareStanding(await store.hGet(key, field));
   if (standing === 'shared') return 'already-shared';
   if (standing === 'in-flight') return 'in-flight';
   // Reddit posted somebody's reply under the app's name a while ago: it
@@ -411,14 +453,31 @@ const tryShare = async (
     throw new GameError('share-refused', 'the thread could not be checked');
   }
   if (!pinned) {
-    await dropPinnedMark(deps, patch.day, thread);
+    await markUnpinned(deps, patch.day, thread);
     return 'no-thread';
   }
 
+  // Written down for the tick first, then claimed, then Reddit is asked: a
+  // claim never exists without its note, so whatever becomes of this
+  // request, the tick settles the claim against the thread. A note without
+  // a claim is harmless: the tick finds no reply, has nothing to release,
+  // and drops it.
+  await noteUnsure(deps, patch, viewer.uid, {
+    thread,
+    text: line,
+    name: viewer.name,
+    at: req.now,
+  });
   // Under the player's lock, so a plain write is a fair claim. The hash has
   // its expiry before the mark that names the player goes in.
-  await touchDay(deps, patch, req.now);
-  await store.hSet(key, { [field]: `pending:${req.now}` });
+  try {
+    await touchDay(deps, patch, req.now);
+    await store.hSet(key, { [field]: `pending:${req.now}` });
+  } catch (error) {
+    // Nothing was asked of Reddit and nothing was claimed.
+    await crossOff(deps, patch.day, viewer.uid);
+    throw error;
+  }
 
   let reply: { id: string; author: string | null };
   try {
@@ -440,13 +499,16 @@ const tryShare = async (
     try {
       await store.hDel(key, [field]);
     } catch {
-      // The mark stays, and in a minute reads as shared.
+      // The claim stays, and the tick gives it back (its note says so).
+      return 'not-as-you';
     }
+    await crossOff(deps, patch.day, viewer.uid);
     return 'not-as-you';
   }
-  // The reply exists. If its id cannot be recorded the mark stays as it is,
-  // which reads as shared (see above).
+  // The reply exists. If its id cannot be recorded the claim stays as it is,
+  // and the tick finds the reply in the thread and records it.
   await persist(deps, () => store.hSet(key, { [field]: reply.id }));
+  await crossOff(deps, patch.day, viewer.uid);
   await renewQuietly(deps, viewer.uid, req.now);
   return 'ok';
 };
@@ -458,7 +520,7 @@ const renewQuietly = async (
   now: number
 ): Promise<void> => {
   try {
-    await renewForager(deps, uid, now, true);
+    await renewForager(deps, uid, now);
   } catch (error) {
     console.error(
       `[share] a forager's expiries were not renewed: ${describeError(error)}`
@@ -467,7 +529,8 @@ const renewQuietly = async (
 };
 
 // Reddit's answer to a reply was lost: find out from the thread what became
-// of it, or leave it to the tick when the thread cannot tell yet.
+// of it, or leave it to the tick (the claim's note stays) when the thread
+// cannot tell yet.
 const reconcile = async (
   deps: Deps,
   patch: Patch,
@@ -482,22 +545,17 @@ const reconcile = async (
   try {
     replies = await deps.reddit.repliesTo(thread);
   } catch (error) {
-    // The claim stays (in a minute it reads as shared) and the tick finds
-    // out: never a second reply, never a stray left up.
+    // The claim stays and the tick finds out: never a second reply, never a
+    // stray left up.
     console.error(
       `[share] could not read the thread after a lost answer: ${describeError(error)}`
     );
-    await noteUnsure(deps, patch, viewer.uid, {
-      thread,
-      text: line,
-      name: viewer.name,
-      at: now,
-    });
     return 'in-flight';
   }
   const found = findReply(replies, line, viewer.name);
   if ('mine' in found) {
     await persist(deps, () => deps.store.hSet(key, { [field]: found.mine.id }));
+    await crossOff(deps, patch.day, viewer.uid);
     await renewQuietly(deps, viewer.uid, now);
     return 'ok';
   }
@@ -511,21 +569,17 @@ const reconcile = async (
     try {
       await deps.store.hDel(key, [field]);
     } catch {
-      // The mark stays, and in a minute reads as shared.
+      // The claim stays, and the tick gives it back.
+      return 'not-as-you';
     }
+    await crossOff(deps, patch.day, viewer.uid);
     return 'not-as-you';
   }
   // No reply in the listing yet. Reddit may have refused it, or its listing
   // may lag behind a reply it took: giving the claim back now could let a
   // second tap post twice. The claim stays and the tick settles it once the
-  // listing has had time (UNSURE_SETTLE_MS), the same way it settles an
-  // unreadable thread.
-  await noteUnsure(deps, patch, viewer.uid, {
-    thread,
-    text: line,
-    name: viewer.name,
-    at: now,
-  });
+  // listing has had time (UNSURE_SETTLE_MS), from the note written before
+  // Reddit was asked.
   return 'in-flight';
 };
 

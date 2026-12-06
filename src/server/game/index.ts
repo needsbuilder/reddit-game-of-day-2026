@@ -135,7 +135,7 @@ export const createGame = (deps: Deps): Game => ({
     return { state, ...(await guideLines(deps, offset, req.now)) };
   },
   guideDay: async (req, day) => {
-    const guide = await dayGuide(deps, day, req.now);
+    const guide = await dayGuide(deps, day, req.now, req.viewer?.uid ?? null);
     return { state: await readState(deps, req), guide };
   },
   ensureToday: (now, asker) => ensureToday(deps, now, asker),

@@ -11,6 +11,7 @@ export const menu = new Hono();
 const REMADE = {
   post: "Today's patch was posted again.",
   comment: "Today's pinned comment was posted again.",
+  pin: "Today's comment for theories was pinned again.",
 } as const;
 
 // "Open today's patch": make sure today's post exists, then go to it. A

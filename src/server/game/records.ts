@@ -63,27 +63,22 @@ export const parseSittingRecord = (
 
 /**
  * A share mark (sit:{d} sh:{uid}) as the player should see it. The mark is
- * 'pending:{ms}' while the reply is being posted, then the reply's id, or
- * SHARE_GONE once the reply has been deleted. A reply that was started and
- * never recorded counts as made once its request must be over: nobody can say
- * whether Reddit took it, and a second reply is worse than none (share.ts).
+ * 'pending:{ms}' while the reply is being posted or checked, then the reply's
+ * id, or SHARE_GONE once the reply has been deleted. Only those two read as
+ * shared: a pending mark is a claim nobody has confirmed yet, so it reads as
+ * in flight however old it is (it holds the day's share, so no second reply
+ * can be started), until the request or the tick settles it against the
+ * thread (share.ts).
  */
-export const SHARE_PENDING_MS = 60_000;
+export const shareStanding = (
+  mark: string | undefined
+): 'none' | 'in-flight' | 'shared' => {
+  if (mark === undefined) return 'none';
+  return mark.startsWith('pending:') ? 'in-flight' : 'shared';
+};
 
 /** The share mark of a reply that was deleted: the day's share stays spent. */
 export const SHARE_GONE = 'gone';
-
-export const shareStanding = (
-  mark: string | undefined,
-  now: number
-): 'none' | 'in-flight' | 'shared' => {
-  if (mark === undefined) return 'none';
-  if (!mark.startsWith('pending:')) return 'shared';
-  const since = Number(mark.slice('pending:'.length));
-  return Number.isFinite(since) && now - since < SHARE_PENDING_MS
-    ? 'in-flight'
-    : 'shared';
-};
 
 /**
  * Whether the as-app cooldown (KEYS.asApp) stands: its value is the instant

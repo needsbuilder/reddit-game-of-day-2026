@@ -44,7 +44,7 @@ const telling = (world: World, hand: readonly number[], flush: number) => {
   return species;
 };
 
-test('two starts by one player deal twice and seat once', async () => {
+test('two starts by one player: the lock turns one away, and one hand is seated', async () => {
   const world = createWorld(WEDNESDAY + 5 * MINUTE);
   await world.game.ensureToday(world.clock.now);
   const ann = player('ann');
@@ -64,34 +64,44 @@ test('two starts by one player deal twice and seat once', async () => {
     uid: ann.uid,
   });
 
-  // Meanwhile the Log moves on, so the next deal is from another Log...
+  // Meanwhile the Log moves on, so another deal would be from another Log...
   const bob = player('bob');
-  let state = (await world.game.start(reqOf(world, bob))).state;
+  const state = (await world.game.start(reqOf(world, bob))).state;
   const bite = pick(world, state, 'deadly');
   assert.ok(bite !== null);
   await world.game.eat(reqOf(world, bob), bite);
-  // ...and the same player's second tap gets there first.
-  state = (await world.game.start(reqOf(world, ann))).state;
-  const stored = sittingIn(state).hand;
-
-  // The two deals really were different hands; only the stored one counts.
-  assert.notDeepEqual(stored, dealtFirst);
+  // ...but the same player's second tap is turned away while the first
+  // holds their lock (the client tries again in a moment).
+  await assert.rejects(
+    world.game.start(reqOf(world, ann)),
+    (error) => error instanceof GameError && error.code === 'busy'
+  );
 
   held.release();
   const late = (await first).state;
-  assert.deepEqual(sittingIn(late).hand, stored);
+  assert.deepEqual(sittingIn(late).hand, dealtFirst);
   const record = parseSittingRecord(
     world.store.peekHash(KEYS.sittings(1))[SIT.sitting(ann.uid)]
   );
-  assert.deepEqual(record?.hand, stored);
+  assert.deepEqual(record?.hand, dealtFirst);
+  // The second tap, tried again, finds the hand that was seated.
+  const again = (await world.game.start(reqOf(world, ann))).state;
+  assert.deepEqual(sittingIn(again).hand, dealtFirst);
 
-  // Started together, they agree as well.
+  // Started together: one is seated, the other turned away, and they agree.
   const cat = player('cat');
-  const [a, b] = await Promise.all([
+  const results = await Promise.allSettled([
     world.game.start(reqOf(world, cat)),
     world.game.start(reqOf(world, cat)),
   ]);
-  assert.deepEqual(sittingIn(a.state).hand, sittingIn(b.state).hand);
+  const won = results.flatMap((r) =>
+    r.status === 'fulfilled' ? [r.value] : []
+  );
+  const [seated] = won;
+  assert.equal(won.length, 1);
+  assert.ok(seated !== undefined);
+  const retry = (await world.game.start(reqOf(world, cat))).state;
+  assert.deepEqual(sittingIn(retry).hand, sittingIn(seated.state).hand);
 });
 
 test('two eats of the same mushroom: the lock turns one away', async () => {

@@ -5,6 +5,7 @@
 // guest's practice rule once their practice sitting is over (the practice
 // flush is drawn apart from every real one and says nothing about them).
 
+import { createHmac } from 'node:crypto';
 import type {
   Bite,
   FlushState,
@@ -15,7 +16,7 @@ import type {
   StreakState,
 } from '../../shared/api.ts';
 import { bitesLeft, dayPoints } from '../../shared/log.ts';
-import type { LogEntry, Sitting, Step } from '../../shared/log.ts';
+import type { LogEntry, Sitting, Step, Who } from '../../shared/log.ts';
 import {
   copyRule,
   describeRule,
@@ -23,8 +24,78 @@ import {
 } from '../../shared/rules.ts';
 import { FIRST_PLAYER_SEQ, eatPay, sittingOf } from '../engine/index.ts';
 import type { Fold } from '../engine/index.ts';
+import { FORAGER } from './keys.ts';
 import type { FlushView } from './patch.ts';
 import type { HonourNames, PageRecord, UserState } from './records.ts';
+
+// --- forgotten foragers ------------------------------------------------------------
+
+/**
+ * What a forgotten forager's uid becomes in anything sent to anyone but
+ * them: an opaque handle, the same for every row, board line and honour of
+ * one day (so the client still groups them), different on every other day,
+ * and never a Reddit id ('t2_') or an old-timer's ('oldtimer:'). It is keyed
+ * by the installation's secret salt, so it cannot be worked back to the
+ * account.
+ */
+export const foragerHandle = (salt: string, day: number, uid: string): string =>
+  `forager-${createHmac('sha256', salt).update(`forgotten:${day}:${uid}`).digest('hex').slice(0, 24)}`;
+
+/** A Who as one viewer may be sent it. */
+export type Unnamer = (who: Who) => Who;
+
+/**
+ * Who a viewer is shown, on one day: a forager who took their name out of
+ * the Log (signed FORAGER, forget.ts) is sent under their day's handle, to
+ * everyone but themselves, who still know their own rows ('you'). Everyone
+ * else is sent as they are.
+ */
+export const unnamerFor =
+  (salt: string, day: number, viewerUid: string | null): Unnamer =>
+  (who) =>
+    who.oldTimer !== true && who.name === FORAGER && who.uid !== viewerUid
+      ? { uid: foragerHandle(salt, day, who.uid), name: FORAGER }
+      : who;
+
+const unnameHonours = (honours: Honours, unname: Unnamer): Honours => {
+  const { canary, calledIt } = honours;
+  return {
+    canary:
+      canary === null
+        ? null
+        : { ...canary, who: canary.who === null ? null : unname(canary.who) },
+    calledIt:
+      calledIt === null
+        ? null
+        : {
+            ...calledIt,
+            who: calledIt.who === null ? null : unname(calledIt.who),
+          },
+  };
+};
+
+/** A Log line as one viewer may be sent it. */
+export const unnameLine = (line: LogLine, unname: Unnamer): LogLine => ({
+  ...line,
+  who: unname(line.who),
+});
+
+/** A flush as one viewer may be sent it. */
+export const unnameFlush = (
+  flush: FlushState,
+  unname: Unnamer
+): FlushState => ({
+  ...flush,
+  seeds: flush.seeds.map((line) => unnameLine(line, unname)),
+  log: flush.log.map((line) => unnameLine(line, unname)),
+  honours: unnameHonours(flush.honours, unname),
+});
+
+/** A page as one viewer may be sent it. */
+export const unnamePage = (page: Page, unname: Unnamer): Page => ({
+  ...page,
+  honours: unnameHonours(page.honours, unname),
+});
 
 /**
  * One Log entry and what it did, as the client sees it. `lost`: what a wrong
@@ -220,6 +291,7 @@ export const sittingState = (args: {
   call: { correct: boolean; standing: number } | null;
   mayCall: boolean;
   shared: boolean;
+  sharePending: boolean;
   canShare: boolean;
   /** The line Share would post (resultLine), or null. */
   shareText: string | null;
@@ -258,6 +330,7 @@ export const sittingState = (args: {
         ? { rule: copyRule(rule), sentence: describeRule(rule) }
         : null,
     shared: args.shared,
+    sharePending: !args.practice && args.sharePending,
     canShare: !args.practice && args.canShare,
     shareText: args.practice ? null : args.shareText,
   };
@@ -315,7 +388,8 @@ export const streakWithToday = (
 
 /**
  * A logged-in player's sitting, read off the fold of its flush. `share` is
- * where their share stands: 'none' (not tried), 'in-flight', or 'shared'.
+ * where their share stands: 'none' (not tried), 'in-flight' (claimed, not
+ * confirmed), or 'shared' (confirmed).
  * `mayShare`: the rest of what offering the button takes (today's pinned
  * comment is up and pinned, no as-app cooldown stands, and the share switch
  * is on for this player).
@@ -346,6 +420,7 @@ export const playerSittingState = (args: {
     call,
     mayCall: true,
     shared: args.share === 'shared',
+    sharePending: args.share === 'in-flight',
     canShare: something && args.share === 'none' && args.mayShare,
     shareText: something
       ? resultLine({

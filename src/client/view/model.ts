@@ -584,6 +584,11 @@ export type Account = {
   cracked: Closed | null;
   canCall: boolean;
   shared: boolean;
+  /**
+   * A reply of theirs is claimed and not confirmed yet (sitting.sharePending):
+   * the card says it is being posted, never that it was shared.
+   */
+  sharePending: boolean;
   /** Offer the Share button (sitting.canShare). */
   canShare: boolean;
   /**
@@ -594,6 +599,17 @@ export type Account = {
   /** A guest's practice rule as a sentence, once their sitting is over. */
   practiceRule: string | null;
 };
+
+/**
+ * What the end card's share line says whatever the last tap left it at:
+ * 'shared' once the server holds the reply (sitting.shared), 'in-flight'
+ * while a reply is claimed and not confirmed (sitting.sharePending), and
+ * null otherwise, when the tap's own line stands.
+ */
+export const shareHeld = (
+  account: Pick<Account, 'shared' | 'sharePending'>
+): 'shared' | 'in-flight' | null =>
+  account.shared ? 'shared' : account.sharePending ? 'in-flight' : null;
 
 export const accountOf = (state: PatchState): Account | null => {
   const sitting = state.sitting;
@@ -631,6 +647,7 @@ export const accountOf = (state: PatchState): Account | null => {
     cracked: closed === 'self' || !sitting.called ? closed : null,
     canCall: sitting.canCall && !sitting.called,
     shared: sitting.shared,
+    sharePending: sitting.sharePending && !sitting.shared,
     canShare: sitting.canShare && state.viewer.kind === 'player',
     shareText:
       sitting.canShare && state.viewer.kind === 'player'

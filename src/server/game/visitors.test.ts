@@ -18,7 +18,7 @@ import {
 import type { OpenedFlush } from '../engine/index.ts';
 import { GameError } from './errors.ts';
 import { parseJson } from './records.ts';
-import { DAY, KEYS } from './keys.ts';
+import { DAY, KEYS, PLACEHOLDER } from './keys.ts';
 import {
   DAY_MS,
   HOUR,
@@ -595,6 +595,11 @@ test('everything that names a player expires within 30 days', async () => {
       assert.equal(ttl, THIRTY_DAYS - sinceDayBegan, `${key} expiry`);
     } else if (perUser.test(key)) {
       assert.equal(ttl, THIRTY_DAYS, `${key} expiry`);
+    } else if (key === KEYS.unsure) {
+      // The share's note, crossed off once the share was confirmed: only
+      // the placeholder is left, and it goes within two days.
+      assert.ok(ttl !== null && ttl <= 2 * 86_400, `${key} expiry`);
+      assert.deepEqual(Object.keys(store.peekHash(key)), [PLACEHOLDER]);
     } else {
       assert.fail(`an unexpected key: ${key}`);
     }

@@ -106,7 +106,22 @@ const LOOK_AT = 30;
 // How many of a pinned comment's newest replies the share check reads.
 const REPLIES_READ = 200;
 
-const port: RedditPort = {
+// How deep a read of the replies under one comment goes. The SDK keeps only
+// what lies above this depth, counted with the comment asked about at 0
+// (@devvit/reddit Comment.js, _Comment_buildCommentsTree drops every child
+// whose depth >= options.depth), and sends the same number to Reddit. Its
+// direct replies are at depth 1, so 2 keeps them and nothing below them.
+const REPLY_DEPTH = 2;
+
+// The post's top-level comments are at depth 0: a read of the post's
+// comments with depth 1 keeps them and no replies.
+const TOP_LEVEL_DEPTH = 1;
+
+/**
+ * The Reddit port on Devvit's own client. Exported for the test that runs it
+ * against a stub of the installed SDK's plugins (devvit.test.ts).
+ */
+export const redditPort: RedditPort = {
   createPost: async (post) => {
     try {
       const made = await reddit.submitCustomPost({
@@ -166,7 +181,12 @@ const port: RedditPort = {
     const app = await reddit.getAppUser();
     if (app === undefined) return null;
     const top = await reddit
-      .getComments({ postId, depth: 1, limit: LOOK_AT, pageSize: LOOK_AT })
+      .getComments({
+        postId,
+        depth: TOP_LEVEL_DEPTH,
+        limit: LOOK_AT,
+        pageSize: LOOK_AT,
+      })
       .all();
     const found = top.find(
       (comment) =>
@@ -198,7 +218,7 @@ const port: RedditPort = {
       .getComments({
         postId: parent.postId,
         commentId,
-        depth: 1,
+        depth: REPLY_DEPTH,
         sort: 'new',
         limit: REPLIES_READ,
         pageSize: 100,
@@ -279,7 +299,7 @@ const port: RedditPort = {
 /** The game, wired to this installation's Redis and Reddit. */
 export const game: Game = createGame({
   store,
-  reddit: port,
+  reddit: redditPort,
   random: () => randomBytes(32).toString('hex'),
   sleep: (ms) =>
     new Promise((resolve) => {
@@ -288,7 +308,7 @@ export const game: Game = createGame({
 });
 
 /** Who is asking, or null for a logged-out visitor. */
-export const currentViewer = port.viewer;
+export const currentViewer = redditPort.viewer;
 
 /** The postData of the post being looked at, if any. */
 export const currentPostData = (): unknown => context.postData;

@@ -27,6 +27,14 @@
 //                               pinned       '1' once it is stickied
 //                               pin?         how many times pinning it has
 //                                            been tried (hIncrBy)
+//                               unpinned     the pinned comment's id, once a
+//                                            share found that a moderator had
+//                                            unpinned it: nothing pins it
+//                                            again by itself. The tick counts
+//                                            it as pinned again if a
+//                                            moderator pins it again; the
+//                                            moderators' menu clears it and
+//                                            pins it on purpose (daily.ts).
 //                               post?{n}, comment?{n}
 //                                            claims on those two steps: the
 //                                            time the n-th attempt began, or
@@ -67,13 +75,19 @@
 //
 // EXPIRES 2 DAYS AFTER ITS LAST WRITE (it names players)
 //   unsure             hash     '{d}:{uid}' -> { thread, text, name, at } as
-//                               JSON: a share reply whose answer Reddit lost
-//                               and whose fate could not be read at once. The
-//                               tick reads the thread again and settles it:
-//                               the player's reply is recorded, one under the
-//                               app's name is deleted, none gives the share
-//                               back (share.ts). Created with a placeholder
-//                               and expired before a player goes in.
+//                               JSON: a share reply claimed and not yet
+//                               confirmed. Written before Reddit is asked and
+//                               crossed off once the request has settled it;
+//                               what is left (a lost answer, an unreadable
+//                               thread, a request that died) the tick settles
+//                               from the thread: the player's reply is
+//                               recorded, one under the app's name is
+//                               deleted, none gives the share back. No note
+//                               is kept past two days less an hour, whatever
+//                               the thread says, so later notes renewing the
+//                               hash cannot keep an old one (share.ts).
+//                               Created with a placeholder and expired before
+//                               a player goes in.
 //
 // EXPIRE 30 DAYS AFTER THEIR DAY BEGINS (they hold user ids and names)
 //   log:{d}:{f}        hash     n          the seq counter, written with
@@ -166,6 +180,7 @@ export const DAY = {
   url: 'url',
   comment: 'comment',
   pinned: 'pinned',
+  unpinned: 'unpinned',
   postHeld: 'nopost',
   commentHeld: 'nocomment',
 } as const;
@@ -213,6 +228,9 @@ export const AS_APP_COOLDOWN_MS = 6 * 3_600_000;
 
 /** The name of a forager who took theirs out of the Log (forget.ts). */
 export const FORAGER = 'a forager';
+
+/** Their face for the day (names:{d} u:{uid}) once they did. */
+export const FORGOTTEN_FACE = JSON.stringify({ name: FORAGER, avatar: null });
 
 /** Seconds the `unsure` hash lives after its last write. */
 export const UNSURE_TTL_SECONDS = 2 * 86_400;

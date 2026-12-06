@@ -63,7 +63,7 @@ import { parseFace, parseSittingRecord } from './records.ts';
 import type { SittingRecord } from './records.ts';
 import { readFull, readState } from './read.ts';
 import type { Req } from './read.ts';
-import { lineAt } from './state.ts';
+import { lineAt, unnameLine } from './state.ts';
 import { describeError } from './errors.ts';
 
 /** An eat as the request names it: the mushroom and the sitting it is for. */
@@ -84,58 +84,64 @@ export const startSitting = async (
   deps: Deps,
   req: Req
 ): Promise<PatchState> => {
-  const { store } = deps;
-  const patch = await loadPatch(deps, req.now);
   const { viewer } = req;
-
   if (viewer === null) {
     // A guest's sitting is only a token: today's practice plate, and no
     // bites yet.
+    const patch = await loadPatch(deps, req.now);
     const seat = await seatGuest(deps, patch, req.guest);
     const guest = encodeGuest(seat?.token ?? newGuestSitting(patch));
     return readState(deps, { ...req, guest });
   }
-
-  const key = KEYS.sittings(patch.day);
-  const field = SIT.sitting(viewer.uid);
-  const existing = await store.hGet(key, field);
-  if (parseSittingRecord(existing) === null) {
-    // A hand is dealt against an open flush. This one is cracked and the
-    // store has not let it be closed yet: the player tries again in a moment.
-    if (patch.closing) {
-      throw new Error('the open flush is cracked and not yet closed');
-    }
-    // The hash gets its expiry before the record that names the player.
-    await touchDay(deps, patch, req.now);
-    const record: SittingRecord = {
-      flush: patch.open.flush,
-      hand: dealHand(patch.open.fold, {
-        salt: patch.cfg.salt,
-        day: patch.day,
+  // Under the player's lock, like every other forage: sitting down is
+  // written into their record (renewForager), and the record is only ever
+  // written under the lock.
+  return withLock(deps, viewer.uid, req.now, async () => {
+    const { store } = deps;
+    const patch = await loadPatch(deps, req.now);
+    const key = KEYS.sittings(patch.day);
+    const field = SIT.sitting(viewer.uid);
+    const existing = await store.hGet(key, field);
+    if (parseSittingRecord(existing) === null) {
+      // A hand is dealt against an open flush. This one is cracked and the
+      // store has not let it be closed yet: the player tries again in a
+      // moment.
+      if (patch.closing) {
+        throw new Error('the open flush is cracked and not yet closed');
+      }
+      // The hash gets its expiry before the record that names the player.
+      await touchDay(deps, patch, req.now);
+      const record: SittingRecord = {
         flush: patch.open.flush,
-        uid: viewer.uid,
-      }),
-      at: req.now,
-    };
-    const text = JSON.stringify(record);
-    // An unreadable record is replaced; a missing one is raced for.
-    if (existing === undefined) await store.hSetNX(key, field, text);
-    else await store.hSet(key, { [field]: text });
-    // Their name and avatar for the day's Log, asking Reddit for the avatar
-    // if the request did not bring one. Only here, once: if this is lost,
-    // the next read saves the name without it (read.ts).
-    await saveFace(deps, patch, viewer, req.now, true);
-    // Sitting down is foraging: what the player keeps lives 30 days from now.
-    try {
-      await renewForager(deps, viewer.uid, req.now, false);
-    } catch (error) {
-      console.error(
-        `[play] a forager's expiries were not renewed: ${describeError(error)}`
-      );
+        hand: dealHand(patch.open.fold, {
+          salt: patch.cfg.salt,
+          day: patch.day,
+          flush: patch.open.flush,
+          uid: viewer.uid,
+        }),
+        at: req.now,
+      };
+      const text = JSON.stringify(record);
+      // An unreadable record is replaced; a missing one is raced for.
+      if (existing === undefined) await store.hSetNX(key, field, text);
+      else await store.hSet(key, { [field]: text });
+      // Their name and avatar for the day's Log, asking Reddit for the
+      // avatar if the request did not bring one. Only here, once: if this is
+      // lost, the next read saves the name without it (read.ts).
+      await saveFace(deps, patch, viewer, req.now, true);
+      // Sitting down is foraging: what the player keeps lives 30 days from
+      // now, and their record says so.
+      try {
+        await renewForager(deps, viewer.uid, req.now);
+      } catch (error) {
+        console.error(
+          `[play] a forager's expiries were not renewed: ${describeError(error)}`
+        );
+      }
     }
-  }
-  await touchDay(deps, patch, req.now);
-  return readState(deps, req);
+    await touchDay(deps, patch, req.now);
+    return (await readFull(deps, req, true)).state;
+  });
 };
 
 // --- eating -----------------------------------------------------------------------
@@ -172,7 +178,7 @@ const commit = async <R>(
   // that names them is written.
   await touchDay(deps, patch, now);
   const added = await appendRow(
-    deps.store,
+    deps,
     patch.cfg,
     patch.day,
     seat.view.flush,
@@ -440,13 +446,18 @@ export const call = async (
   }
   return withLock(deps, viewer.uid, req.now, async () => {
     const tried = await tryCall(deps, req, viewer, move);
-    const { state, seat } = await readFull(deps, req, true);
+    const { state, seat, unname } = await readFull(deps, req, true);
+    const outcome =
+      'seq' in tried
+        ? callOutcome(seat, viewer.uid, tried.seq, move.rule)
+        : tried.refused;
+    // The line that rules a guess out may be a forgotten forager's.
     return {
       state,
       call:
-        'seq' in tried
-          ? callOutcome(seat, viewer.uid, tried.seq, move.rule)
-          : tried.refused,
+        outcome.verdict === 'ruled-out' && outcome.by !== null
+          ? { verdict: 'ruled-out', by: unnameLine(outcome.by, unname) }
+          : outcome,
     };
   });
 };
