@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Probably Edible: demo film</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #f0e8d5; }
+      #root { position: relative; width: 100%; height: 100%; background: #f0e8d5; }
+      #paper { position: absolute; inset: 0; width: 1920px; height: 1080px; z-index: 0; }
+    </style>
+  </head>
+  <body>
+    <!--
+      Probably Edible, demo film. 1920x1080, 30 fps, 59.0 s. Music: assets/music/parlour-a.mp3.
+      Between phone beats the page is hard-cut inside a fixed frame, like turning a page, and the
+      cuts sit on the music where it gives a cue (measured with `hyperframes audio`): the entrance
+      at 3.3-4.25 s, the hit at 18.63 s (log to eat), section C at 30.0 s (eat to call), the hit at
+      40.19 s (the Sign tap), the last chord at 57.87 s (the end card is complete before it).
+      Where the shape changes (title to plate, cracked to card, card to end) it dips through the paper.
+
+      The Reddit beat (48.7-52.9 s) is its own scene, compositions/reddit.html, so a real
+      Reddit screen capture can replace the feed card there. See that file.
+    -->
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="59.0"
+      data-width="1920"
+      data-height="1080"
+    >
+      <img id="paper" src="assets/paper.png" alt="" />
+      <div
+        id="title"
+        data-composition-id="title"
+        data-composition-src="compositions/title.html"
+        data-start="0"
+        data-duration="4.3"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 2"
+      ></div>
+      <div
+        id="plate"
+        data-composition-id="plate"
+        data-composition-src="compositions/plate.html"
+        data-start="3.7"
+        data-duration="6.3"
+        data-track-index="2"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 3"
+      ></div>
+      <div
+        id="log"
+        data-composition-id="log"
+        data-composition-src="compositions/log.html"
+        data-start="10.0"
+        data-duration="8.63"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 4"
+      ></div>
+      <div
+        id="eat"
+        data-composition-id="eat"
+        data-composition-src="compositions/eat.html"
+        data-start="18.63"
+        data-duration="11.37"
+        data-track-index="2"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 5"
+      ></div>
+      <div
+        id="call"
+        data-composition-id="call"
+        data-composition-src="compositions/call.html"
+        data-start="30.0"
+        data-duration="12.4"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 6"
+      ></div>
+      <div
+        id="cracked"
+        data-composition-id="cracked"
+        data-composition-src="compositions/cracked.html"
+        data-start="42.4"
+        data-duration="6.6"
+        data-track-index="2"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 7"
+      ></div>
+      <div
+        id="reddit"
+        data-composition-id="reddit"
+        data-composition-src="compositions/reddit.html"
+        data-start="48.7"
+        data-duration="4.2"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 8"
+      ></div>
+      <div
+        id="end"
+        data-composition-id="end"
+        data-composition-src="compositions/end.html"
+        data-start="52.5"
+        data-duration="6.5"
+        data-track-index="2"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 9"
+      ></div>
+      <audio
+        id="music"
+        class="clip"
+        src="assets/music/parlour-a.mp3"
+        data-start="0"
+        data-duration="59.0"
+        data-track-index="5"
+        data-volume="0.85"
+        data-fade-in="0.4"
+        data-fade-out="1"
+      ></audio>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+    </script>
+  </body>
+</html>

@@ -1,0 +1,111 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-regular.woff2') format('woff2'); font-style: normal; font-weight: 400; }
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-italic.woff2') format('woff2'); font-style: italic; font-weight: 400; }
+      @font-face { font-family: 'Fell SC'; src: url('assets/fonts/fell-sc.woff2') format('woff2'); }
+      @font-face { font-family: 'Aurore'; src: url('assets/fonts/aurore.woff2') format('woff2'); }
+      #root { position: absolute; inset: 0; color: #2b2017; font-family: 'Fell', Georgia, serif;
+        font-synthesis: none; -webkit-font-smoothing: antialiased; }
+      /* the caption column, left of the plate */
+      .cap { position: absolute; left: 170px; top: 0; bottom: 0; width: 1060px; display: flex;
+        flex-direction: column; justify-content: flex-start; padding-top: 250px; }
+      .ln { display: block; font-size: 80px; line-height: 1.12; letter-spacing: 0; white-space: nowrap; }
+      .death { color: #b32f18; }
+      .note { margin-top: 50px; transform: rotate(-1.2deg); transform-origin: 0 50%; }
+      .nl { display: block; font-family: 'Aurore', cursive; font-size: 48px; line-height: 1.45; color: #57534d;
+        white-space: nowrap; }
+      .who { display: block; font-style: italic; font-size: 44px; line-height: 1.3; color: #2b2017; margin-top: 8px; }
+      /* the phone page in a plate mark: 2px rule, 2px gap, 1px rule, as the game draws it, scaled */
+      .phone { position: absolute; left: 1288px; top: 55px; width: 462px; height: 970px; }
+      .frame { position: absolute; inset: 0; border: 3px solid #2b2017; }
+      .frame::after { content: ''; position: absolute; inset: 3px; border: 1px solid #2b2017; }
+      .win { position: absolute; left: 13px; top: 13px; width: 436px; height: 944px; overflow: hidden;
+        background: #f0e8d5; }
+      .win video { position: absolute; left: 0; top: 0; width: 436px; height: 944px; object-fit: cover; }
+      /* the feed card as the game draws it (390x512 CSS px, shown at 1.70x) */
+      .card { position: absolute; left: 1086px; top: 104px; width: 664px; height: 872px; }
+      .card video { position: absolute; left: 0; top: 0; width: 664px; height: 872px;
+        /* the capture's flat page melts into the paper ground; the card's own rules sit inside the fade */
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%),
+          linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 70px), transparent 100%);
+        -webkit-mask-composite: source-in; mask-composite: intersect; }
+      </style>
+      <div id="root" data-composition-id="reddit" data-width="1920" data-height="1080" data-duration="4.2">
+        <!--
+          REPLACEABLE BEAT. This scene is 4.2 s (48.7-52.9 s of the film). It shows the real feed card
+          (splash.html, 390x512 CSS px, captured at 3x and scaled to 664x872) because the local harness has
+          no Reddit around it. To use a real Reddit screen capture instead:
+            1. Record the phone screen on Reddit (the card in r/ProbablyEdible's feed, the pinned comment,
+               a share reply) as an H.264 MP4, 30 fps, at least 4.2 s, portrait 1170x2532 (390x844 at 3x),
+               the same size as the other clips.
+            2. Scale it to 436x944 the way tools/video/hf-assets.py scales the other clips and save it as
+               video/hf/assets/footage/reddit.mp4.
+            3. Replace the #reddit-shot block below with the phone plate used by the other scenes:
+               <div id="reddit-shot" class="phone"><div class="frame"></div><div class="win">
+                 <video id="reddit-v" class="clip" src="assets/footage/reddit.mp4" data-start="0"
+                   data-duration="4.2" data-media-start="0" data-track-index="1" muted playsinline></video>
+               </div></div>
+               (.phone, .frame and .win are defined in this file's style.) Keep the captions; change the
+               pencil note to text the capture really shows.
+          A longer capture needs this scene's data-duration and the host's in index.html raised, and the
+          end scene moved by the same amount.
+        -->
+        <div id="reddit-shot" class="card">
+          <video id="reddit-v" class="clip" src="assets/footage/card.mp4" data-start="0" data-duration="4.2"
+            data-media-start="0" data-track-index="1" muted playsinline></video>
+        </div>
+        <div id="reddit-cap" class="cap">
+          <div class="lines">
+          <span id="reddit-l1" class="ln reddit-ln">The whole subreddit</span>
+          <span id="reddit-l2" class="ln reddit-ln">solves it together,</span>
+          <span id="reddit-l3" class="ln reddit-ln">one bite at a time.</span>
+          </div>
+        <div id="reddit-note" class="note">
+          <span id="reddit-n1" class="nl reddit-nl">9 fed, 4 dead, 4 theories left</span>
+        </div>
+        </div>
+      </div>
+      <script>
+      const tl = gsap.timeline({ paused: true });
+      // a printed line sets in like ink taking to the paper: opacity only, no slide, no blur
+      const setIn = (sel, at, gap) => {
+        document.querySelectorAll(sel).forEach((el, i) => {
+          tl.fromTo(el, { opacity: 0 },
+            { opacity: 1, duration: 0.45, ease: "power2.out" }, at + i * gap);
+        });
+      };
+      // handwriting: each line uncovered left to right at a writing pace
+      const write = (sel, at) => {
+        let t = at;
+        document.querySelectorAll(sel).forEach((el) => {
+          const d = Math.max(0.45, el.textContent.length * 0.036);
+          tl.fromTo(el, { clipPath: "inset(-30% 100% -30% 0%)" },
+            { clipPath: "inset(-30% 0% -30% 0%)", duration: d, ease: "none" }, t);
+          t += d + 0.08;
+        });
+        return t;
+      };
+      const fadeOut = (sel, at, d = 0.3) =>
+        tl.to(sel, { opacity: 0, duration: d, ease: "power2.in" }, at);
+      const fadeIn = (sel, at, d = 0.55) =>
+        tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "sine.inOut" }, at);
+
+        // a dip through the paper: the plate has gone before the card comes up
+        fadeIn("#reddit-shot", 0.3, 0.5);
+        setIn(".reddit-ln", 0.65, 0.3);
+        write(".reddit-nl", 1.55);
+        // the note copies the card's own tally line
+        fadeOut("#reddit-cap", 3.85);
+        // Forage is tapped at 3.51: the dip to the end page starts on the tap, as its result
+        tl.to("#reddit-shot", { opacity: 0, duration: 0.4, ease: "sine.in" }, 3.65);
+        window.__timelines["reddit"] = tl;
+      </script>
+    </template>
+  </body>
+</html>

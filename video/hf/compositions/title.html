@@ -1,0 +1,108 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-regular.woff2') format('woff2'); font-style: normal; font-weight: 400; }
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-italic.woff2') format('woff2'); font-style: italic; font-weight: 400; }
+      @font-face { font-family: 'Fell SC'; src: url('assets/fonts/fell-sc.woff2') format('woff2'); }
+      @font-face { font-family: 'Aurore'; src: url('assets/fonts/aurore.woff2') format('woff2'); }
+      #root { position: absolute; inset: 0; color: #2b2017; font-family: 'Fell', Georgia, serif;
+        font-synthesis: none; -webkit-font-smoothing: antialiased; }
+      /* the caption column, left of the plate */
+      .cap { position: absolute; left: 170px; top: 0; bottom: 0; width: 1060px; display: flex;
+        flex-direction: column; justify-content: flex-start; padding-top: 250px; }
+      .ln { display: block; font-size: 80px; line-height: 1.12; letter-spacing: 0; white-space: nowrap; }
+      .death { color: #b32f18; }
+      .note { margin-top: 50px; transform: rotate(-1.2deg); transform-origin: 0 50%; }
+      .nl { display: block; font-family: 'Aurore', cursive; font-size: 48px; line-height: 1.45; color: #57534d;
+        white-space: nowrap; }
+      .who { display: block; font-style: italic; font-size: 44px; line-height: 1.3; color: #2b2017; margin-top: 8px; }
+      /* the phone page in a plate mark: 2px rule, 2px gap, 1px rule, as the game draws it, scaled */
+      .phone { position: absolute; left: 1288px; top: 55px; width: 462px; height: 970px; }
+      .frame { position: absolute; inset: 0; border: 3px solid #2b2017; }
+      .frame::after { content: ''; position: absolute; inset: 3px; border: 1px solid #2b2017; }
+      .win { position: absolute; left: 13px; top: 13px; width: 436px; height: 944px; overflow: hidden;
+        background: #f0e8d5; }
+      .win video { position: absolute; left: 0; top: 0; width: 436px; height: 944px; object-fit: cover; }
+      .tplate { position: absolute; left: 524px; top: 118px; width: 872px; height: 403px;
+        border: 3px solid #2b2017; padding: 3px; }
+      .tplate-in { position: relative; width: 100%; height: 100%; border: 1px solid #2b2017;
+        background: #f5eedd; display: flex; justify-content: center; align-items: center; }
+      .tfig { width: 280px; height: 363px; background-image: url('assets/stills/three-figures.png');
+        background-size: 840px 363px; background-repeat: no-repeat; }
+      /* the game's pressed cross (src/client/ui/print.ts, mark-stamp and its worn filter), in --stamp ink */
+      #title-f3 { position: relative; }
+      .tstamp { position: absolute; left: 62px; top: 34px; width: 170px; height: 170px; color: #17130f;
+        fill: currentColor; mix-blend-mode: multiply; opacity: 0; }
+      .ttype { position: absolute; left: 0; right: 0; top: 590px; text-align: center; }
+      .tname { margin: 0; font-weight: 400; font-size: 150px; line-height: 1; letter-spacing: 0; }
+      .tsub { margin: 34px 0 0; font-style: italic; font-size: 58px; line-height: 1.2; color: #5a4836; }
+      </style>
+      <div id="root" data-composition-id="title" data-width="1920" data-height="1080" data-duration="4.3">
+        <div id="title-plate" class="tplate">
+          <div class="tplate-in">
+            <div id="title-f1" class="tfig" style="background-position: 0 0"></div>
+            <div id="title-f2" class="tfig" style="background-position: -280px 0"></div>
+            <div id="title-f3" class="tfig" style="background-position: -560px 0">
+              <svg id="title-stamp" class="tstamp" viewBox="0 0 40 40" aria-hidden="true"><defs><filter id="title-worn" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".07" numOctaves="2" seed="11" result="wander"/><feDisplacementMap in="SourceGraphic" in2="wander" scale="4" xChannelSelector="R" yChannelSelector="G" result="rough"/><feTurbulence type="fractalNoise" baseFrequency=".16" numOctaves="1" seed="23" result="grain"/><feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -9 6.9" result="inked"/><feComposite in="rough" in2="inked" operator="in"/></filter></defs><path fill-rule="evenodd" filter="url(#title-worn)" d="M15.6 2.4 24.7 2 24.3 11.1 35.3 10.6 35.7 19.5 24.5 19 25 37.6 15.1 38 15.7 19.2 4.5 19.7 4.3 10.7 15.9 11.3Z M19.2 6.6a.7.7 0 1 0 .1 0Z M21.6 15.2a.9.9 0 1 0 .1 0Z M9.4 14.6a.6.6 0 1 0 .1 0Z M30.4 15.8a.7.7 0 1 0 .1 0Z M19.4 27.2a.8.8 0 1 0 .1 0Z M21.8 33.4a.5.5 0 1 0 .1 0Z"/></svg>
+            </div>
+          </div>
+        </div>
+        <div id="title-type" class="ttype">
+          <h1 id="title-name" class="tname"><span class="tch">P</span><span class="tch">r</span><span class="tch">o</span><span class="tch">b</span><span class="tch">a</span><span class="tch">b</span><span class="tch">l</span><span class="tch">y</span><span class="tch">&nbsp;</span><span class="tch">E</span><span class="tch">d</span><span class="tch">i</span><span class="tch">b</span><span class="tch">l</span><span class="tch">e</span><span class="tch">.</span></h1>
+          <p id="title-sub" class="tsub">A daily deduction game for Reddit.</p>
+        </div>
+      </div>
+      <script>
+      const tl = gsap.timeline({ paused: true });
+      // a printed line sets in like ink taking to the paper: opacity only, no slide, no blur
+      const setIn = (sel, at, gap) => {
+        document.querySelectorAll(sel).forEach((el, i) => {
+          tl.fromTo(el, { opacity: 0 },
+            { opacity: 1, duration: 0.45, ease: "power2.out" }, at + i * gap);
+        });
+      };
+      // handwriting: each line uncovered left to right at a writing pace
+      const write = (sel, at) => {
+        let t = at;
+        document.querySelectorAll(sel).forEach((el) => {
+          const d = Math.max(0.45, el.textContent.length * 0.036);
+          tl.fromTo(el, { clipPath: "inset(-30% 100% -30% 0%)" },
+            { clipPath: "inset(-30% 0% -30% 0%)", duration: d, ease: "none" }, t);
+          t += d + 0.08;
+        });
+        return t;
+      };
+      const fadeOut = (sel, at, d = 0.3) =>
+        tl.to(sel, { opacity: 0, duration: d, ease: "power2.in" }, at);
+      const fadeIn = (sel, at, d = 0.55) =>
+        tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "sine.inOut" }, at);
+
+        // three specimens drawn in from the ground up (the first from frame 0), then the name inked letter by letter
+        // Fig. 1 is already half drawn on frame 0, so the film never opens on an empty box
+        tl.fromTo("#title-f1", { clipPath: "inset(52% 0% 0% 0%)" },
+          { clipPath: "inset(0% 0% 0% 0%)", duration: 0.75, ease: "power2.out" }, 0);
+        ["#title-f2", "#title-f3"].forEach((s, i) => {
+          tl.fromTo(s, { clipPath: "inset(100% 0% 0% 0%)" },
+            { clipPath: "inset(0% 0% 0% 0%)", duration: 0.9, ease: "power2.inOut" }, 0.1 + i * 0.22);
+        });
+        // the cross comes down on Fig. 3 the way the game presses it: large, then hard onto the page
+        tl.fromTo("#title-stamp", { opacity: 0, scale: 1.6, rotation: -7 },
+          { opacity: 0.94, scale: 0.95, rotation: -7, duration: 0.12, ease: "power2.in" }, 2.45);
+        tl.to("#title-stamp", { scale: 1, duration: 0.06, ease: "power1.out" }, 2.57);
+        document.querySelectorAll("#title-name .tch").forEach((el, i) => {
+          tl.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power1.out" }, 0.45 + i * 0.035);
+        });
+        tl.fromTo("#title-sub", { opacity: 0 },
+          { opacity: 1, duration: 0.45, ease: "power2.out" }, 1.15);
+        // leave as the plate comes in (the music's entrance)
+        fadeOut(["#title-type", "#title-plate"], 3.45, 0.4);
+        window.__timelines["title"] = tl;
+      </script>
+    </template>
+  </body>
+</html>

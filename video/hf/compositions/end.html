@@ -1,0 +1,102 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-regular.woff2') format('woff2'); font-style: normal; font-weight: 400; }
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-italic.woff2') format('woff2'); font-style: italic; font-weight: 400; }
+      @font-face { font-family: 'Fell SC'; src: url('assets/fonts/fell-sc.woff2') format('woff2'); }
+      @font-face { font-family: 'Aurore'; src: url('assets/fonts/aurore.woff2') format('woff2'); }
+      #root { position: absolute; inset: 0; color: #2b2017; font-family: 'Fell', Georgia, serif;
+        font-synthesis: none; -webkit-font-smoothing: antialiased; }
+      /* the caption column, left of the plate */
+      .cap { position: absolute; left: 170px; top: 0; bottom: 0; width: 1060px; display: flex;
+        flex-direction: column; justify-content: flex-start; padding-top: 250px; }
+      .ln { display: block; font-size: 80px; line-height: 1.12; letter-spacing: 0; white-space: nowrap; }
+      .death { color: #b32f18; }
+      .note { margin-top: 50px; transform: rotate(-1.2deg); transform-origin: 0 50%; }
+      .nl { display: block; font-family: 'Aurore', cursive; font-size: 48px; line-height: 1.45; color: #57534d;
+        white-space: nowrap; }
+      .who { display: block; font-style: italic; font-size: 44px; line-height: 1.3; color: #2b2017; margin-top: 8px; }
+      /* the phone page in a plate mark: 2px rule, 2px gap, 1px rule, as the game draws it, scaled */
+      .phone { position: absolute; left: 1288px; top: 55px; width: 462px; height: 970px; }
+      .frame { position: absolute; inset: 0; border: 3px solid #2b2017; }
+      .frame::after { content: ''; position: absolute; inset: 3px; border: 1px solid #2b2017; }
+      .win { position: absolute; left: 13px; top: 13px; width: 436px; height: 944px; overflow: hidden;
+        background: #f0e8d5; }
+      .win video { position: absolute; left: 0; top: 0; width: 436px; height: 944px; object-fit: cover; }
+      /* the end card is centred, not hung from the head margin of the phone beats */
+      #end-cap { justify-content: center; padding-top: 0; }
+      .end-name { font-size: 120px; line-height: 1.1; margin-bottom: 18px; }
+      .end-notes { position: relative; height: 70px; }
+      .end-notes .nl { position: absolute; left: 0; top: 0; }
+      .figs { position: absolute; left: 1112px; top: 290px; width: 640px; height: 496px; opacity: 0; }
+      .figs img { display: block; width: 640px; height: 496px;
+        -webkit-mask-image: linear-gradient(to right, transparent, #000 5%, #000 95%, transparent),
+          linear-gradient(to bottom, transparent, #000 5%, #000 95%, transparent);
+        -webkit-mask-composite: source-in; mask-composite: intersect; }
+      </style>
+      <div id="root" data-composition-id="end" data-width="1920" data-height="1080" data-duration="6.5">
+        <div id="end-phone" class="phone">
+          <div class="frame"></div>
+          <div class="win">
+            <video id="end-v" class="clip" src="assets/footage/end.mp4" data-start="0" data-duration="3.7" data-media-start="2.9" data-track-index="1" muted playsinline></video>
+          </div>
+        </div>
+        <div id="end-figs" class="figs"><img id="end-figs-img" src="assets/stills/fig-a-b.png" alt="" /></div>
+        <div id="end-cap" class="cap">
+          <div class="lines">
+            <span id="end-name" class="ln end-name">r/ProbablyEdible.</span>
+            <span id="end-l1" class="ln end-ln">Do not eat real mushrooms</span>
+            <span id="end-l2" class="ln end-ln">because of a Reddit game.</span>
+          </div>
+          <div class="note end-notes">
+            <span id="end-n1" class="nl end-n1">Your day, shared under the pinned comment.</span>
+            <span id="end-n2" class="nl end-n2">None of these exist.</span>
+          </div>
+        </div>
+      </div>
+      <script>
+      const tl = gsap.timeline({ paused: true });
+      // a printed line sets in like ink taking to the paper: opacity only, no slide, no blur
+      const setIn = (sel, at, gap) => {
+        document.querySelectorAll(sel).forEach((el, i) => {
+          tl.fromTo(el, { opacity: 0 },
+            { opacity: 1, duration: 0.45, ease: "power2.out" }, at + i * gap);
+        });
+      };
+      // handwriting: each line uncovered left to right at a writing pace
+      const write = (sel, at) => {
+        let t = at;
+        document.querySelectorAll(sel).forEach((el) => {
+          const d = Math.max(0.45, el.textContent.length * 0.036);
+          tl.fromTo(el, { clipPath: "inset(-30% 100% -30% 0%)" },
+            { clipPath: "inset(-30% 0% -30% 0%)", duration: d, ease: "none" }, t);
+          t += d + 0.08;
+        });
+        return t;
+      };
+      const fadeOut = (sel, at, d = 0.3) =>
+        tl.to(sel, { opacity: 0, duration: d, ease: "power2.in" }, at);
+      const fadeIn = (sel, at, d = 0.55) =>
+        tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "sine.inOut" }, at);
+
+        // the account from the call comes back for the share (tapped at 1.01)
+        fadeIn("#end-phone", 0.25, 0.4);
+        setIn("#end-name", 0.65, 0);
+        write(".end-n1", 1.3);              // "Shared under the pinned comment." shows at 1.29
+        fadeOut(".end-n1", 3.15, 0.3);
+        // the account leaves; two figures from the Field Guide take its place
+        tl.to("#end-phone", { opacity: 0, duration: 0.5, ease: "sine.inOut" }, 3.1);
+        tl.fromTo("#end-figs", { opacity: 0 }, { opacity: 1, duration: 0.7, ease: "sine.inOut" }, 3.3);
+        setIn(".end-ln", 3.2, 0.35);
+        // written as the figures settle, so it holds through the last chord (57.87 s, 5.37 s here)
+        write(".end-n2", 3.75);
+        window.__timelines["end"] = tl;
+      </script>
+    </template>
+  </body>
+</html>

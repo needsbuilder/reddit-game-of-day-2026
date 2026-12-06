@@ -1,0 +1,91 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-regular.woff2') format('woff2'); font-style: normal; font-weight: 400; }
+      @font-face { font-family: 'Fell'; src: url('assets/fonts/fell-italic.woff2') format('woff2'); font-style: italic; font-weight: 400; }
+      @font-face { font-family: 'Fell SC'; src: url('assets/fonts/fell-sc.woff2') format('woff2'); }
+      @font-face { font-family: 'Aurore'; src: url('assets/fonts/aurore.woff2') format('woff2'); }
+      #root { position: absolute; inset: 0; color: #2b2017; font-family: 'Fell', Georgia, serif;
+        font-synthesis: none; -webkit-font-smoothing: antialiased; }
+      /* the caption column, left of the plate */
+      .cap { position: absolute; left: 170px; top: 0; bottom: 0; width: 1060px; display: flex;
+        flex-direction: column; justify-content: flex-start; padding-top: 250px; }
+      .ln { display: block; font-size: 80px; line-height: 1.12; letter-spacing: 0; white-space: nowrap; }
+      .death { color: #b32f18; }
+      .note { margin-top: 50px; transform: rotate(-1.2deg); transform-origin: 0 50%; }
+      .nl { display: block; font-family: 'Aurore', cursive; font-size: 48px; line-height: 1.45; color: #57534d;
+        white-space: nowrap; }
+      .who { display: block; font-style: italic; font-size: 44px; line-height: 1.3; color: #2b2017; margin-top: 8px; }
+      /* the phone page in a plate mark: 2px rule, 2px gap, 1px rule, as the game draws it, scaled */
+      .phone { position: absolute; left: 1288px; top: 55px; width: 462px; height: 970px; }
+      .frame { position: absolute; inset: 0; border: 3px solid #2b2017; }
+      .frame::after { content: ''; position: absolute; inset: 3px; border: 1px solid #2b2017; }
+      .win { position: absolute; left: 13px; top: 13px; width: 436px; height: 944px; overflow: hidden;
+        background: #f0e8d5; }
+      .win video { position: absolute; left: 0; top: 0; width: 436px; height: 944px; object-fit: cover; }
+      </style>
+      <div id="root" data-composition-id="call" data-width="1920" data-height="1080" data-duration="12.4">
+        <div id="call-phone" class="phone">
+          <div class="frame"></div>
+          <div class="win">
+            <video id="call-v" class="clip" src="assets/footage/call.mp4" data-start="0" data-duration="9.76" data-media-start="1.1" data-track-index="1" muted playsinline></video>
+            <video id="call-sign" class="clip" src="assets/footage/call.mp4" data-start="9.76" data-duration="2.64" data-media-start="11.9" data-track-index="2" muted playsinline></video>
+          </div>
+        </div>
+        <div id="call-cap" class="cap">
+          <div class="lines">
+          <span id="call-l1" class="ln call-ln">Think you know the rule?</span>
+          <span id="call-l2" class="ln call-ln">Call it. Early is worth more.</span>
+          <span id="call-l3" class="ln call-ln">Wrong calls are struck through</span>
+          <span id="call-l4" class="ln call-ln">for all to see.</span>
+          </div>
+        <div id="call-note" class="note">
+          <span id="call-n1" class="nl call-nl">deadly if it has a dome cap,</span>
+          <span id="call-n2" class="nl call-nl">or has pores.</span>
+        </div>
+        </div>
+      </div>
+      <script>
+      const tl = gsap.timeline({ paused: true });
+      // a printed line sets in like ink taking to the paper: opacity only, no slide, no blur
+      const setIn = (sel, at, gap) => {
+        document.querySelectorAll(sel).forEach((el, i) => {
+          tl.fromTo(el, { opacity: 0 },
+            { opacity: 1, duration: 0.45, ease: "power2.out" }, at + i * gap);
+        });
+      };
+      // handwriting: each line uncovered left to right at a writing pace
+      const write = (sel, at) => {
+        let t = at;
+        document.querySelectorAll(sel).forEach((el) => {
+          const d = Math.max(0.45, el.textContent.length * 0.036);
+          tl.fromTo(el, { clipPath: "inset(-30% 100% -30% 0%)" },
+            { clipPath: "inset(-30% 0% -30% 0%)", duration: d, ease: "none" }, t);
+          t += d + 0.08;
+        });
+        return t;
+      };
+      const fadeOut = (sel, at, d = 0.3) =>
+        tl.to(sel, { opacity: 0, duration: d, ease: "power2.in" }, at);
+      const fadeIn = (sel, at, d = 0.55) =>
+        tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "sine.inOut" }, at);
+
+        // a hard cut from the death page on section C of the music (30.0 s). Call it is tapped at 0.31.
+        setIn("#call-l1, #call-l2", 0.65, 0.4);
+        setIn("#call-l3, #call-l4", 2.3, 0.4);
+        // the call itself, pencilled as each blank is filled on the form
+        write("#call-n1", 4.0);             // "has a dome cap" chosen (3.99)
+        write("#call-n2", 7.1);             // "has pores" chosen (7.05)
+        // the still, complete form (media 9.83-12.3) is cut from 10.86 to 11.9, so the Sign tap
+        // lands at 10.19 (40.19 s, on the music's hit) and the result, right +8, at 10.77
+        fadeOut("#call-cap", 11.95);
+        window.__timelines["call"] = tl;
+      </script>
+    </template>
+  </body>
+</html>
