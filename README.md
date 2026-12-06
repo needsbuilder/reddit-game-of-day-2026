@@ -17,7 +17,7 @@ None of these mushrooms exist. Do not eat real mushrooms because of a Reddit gam
    - A right call pays well, more the earlier you make it.
    - A wrong call halves the points you banked today, and your guess is published in the Log struck through, so nobody else wastes a call on it.
    - The dead may still make one call.
-5. Your day ends on a single card, an account rendered: what became of you, your points, your streak, the days since your last death and how the patch stands. From there you can share your result, open your life list (every species you have eaten and how it went) or read the subreddit's Field Guide.
+5. Your day ends on a single card, an account rendered: what became of you, your points, your streak, the days since your last death and how the patch stands. From there you can share your result, open your life list (every species you have eaten and how it went), read the subreddit's Field Guide, or read how your name is used.
 
 A sitting takes one to three minutes and is played entirely by tapping.
 
@@ -40,19 +40,26 @@ A sitting takes one to three minutes and is played entirely by tapping.
 
 - **The community is the puzzle.** Nobody can solve a day alone from scratch. Every bite and every death is evidence for everyone else, so the Log is a record of the subreddit's day.
 - **Theories go in the comments.** Each daily post has a pinned comment for arguing about the rule ("it's not the ring, look at the gills"). Spoiler tags are encouraged.
-- **Sharing is optional.** You can reply under the pinned comment with a one-line, spoiler-free result, posted in your own name. Sharing is never required to play. If Reddit would post the reply under the game's name instead, it is taken down at once, your share stays unspent, and Share pauses for a few hours.
+- **Sharing is optional.** You can reply under the pinned comment with a one-line, spoiler-free result, posted in your own name. Sharing is never required to play.
+  - Before you tap, the end card prints the exact line and the account it will be posted as. The tap first asks Reddit for your leave to post for you, and nothing is sent without it.
+  - A reply is never posted twice: if Reddit's answer is lost, the game checks the thread before letting you try again. If Reddit would post it under the game's name instead of yours, it is taken down at once and your share stays unspent.
+  - Sharing is switched on by the developer (see Development). Until Reddit approves the app to post for players, it stays off for everyone but testers, because before approval Reddit posts such replies under the app's name.
 - **Every post is a door to today.** The app posts a new patch every day. Opening an older post shows that day's Field Guide pages and still lets you forage today's patch.
 - **Logged-out visitors** can play a practice plate: a practice flush with its own rule and its own old-timers, judged but never written into the subreddit's Log. When their practice sitting is over, they are told the practice rule.
 
 ## How it is built
 
-- **Platform.** Devvit Web 0.15: a React 19 client in the post, a Hono server, Redis for storage, the Devvit scheduler for the daily post, and post and comment delete triggers, so that a deleted post, pinned comment or share reply is forgotten (and the day's post or pinned comment is made again).
+- **Platform.** Devvit Web 0.15: a React 19 client in the post, a Hono server, Redis for storage, the Devvit scheduler for the daily post, and post and comment delete triggers. A deleted post, pinned comment or share reply is forgotten. If the app's own post or comment was deleted, the scheduler makes it again; if a moderator or an admin removed it, nothing makes it again until a moderator uses "Open today's patch".
 - **The feed card is light.** The inline card is built without React and draws from the post's own data before any request, so it appears at once; the full game loads only after Forage.
-- **The Log is the single source of truth.** Each flush keeps an append-only Log in Redis. Every request folds it again in order to work out the standing theories, the tallies, the pay of each mushroom and the honours. Nothing derived is stored, so two players eating at the same moment cannot corrupt the state.
+- **The Log is the single source of truth.** Each flush keeps an append-only Log in Redis. Every request folds it again in order to work out the standing theories, the tallies, the pay of each mushroom and the honours. Nothing derived is stored, and each Log line is committed together with its sequence number in one watched Redis transaction, so two players eating at the same moment cannot corrupt the state or both be told they cracked the flush.
 - **Rules stay on the server.** The hidden rules, the seeds and the hands come from a deterministic generator keyed by a secret per installation. The rule of an open flush never reaches the client, and hands are dealt from public facts only, so pooling hands reveals nothing. The only rule a client is told before a page is printed is a guest's practice rule, once their practice sitting is over; it is drawn on its own and says nothing about the real flush.
-- **Every day is checked offline.** A validator runs 30 days × 8 flushes for several salts to confirm that every flush can be cracked and that no hand gives the rule away. A simulator measures crack speed, death rate and scoring balance.
+- **Every day is checked offline.** A validator runs 30 days × 8 flushes for several salts to confirm that every flush can be cracked and that no hand gives the rule away, and a second test opens 200 flushes in one day to check that the patch never runs out of fresh rules. A simulator measures crack speed, death rate and scoring balance.
 - **The art is drawn by code.** There are 1,440 species (5 cap shapes × 4 colours × 4 markings × 3 stems × 2 rings × 3 undersides). Each is drawn in the browser as an SVG in the manner of a hand-coloured 19th-century plate: pen strokes of varying weight, misregistered watercolour washes, hatching and stipple, all seeded from the species number.
 - **Accessibility.** Every trait is written in words on the specimen's tag, so colour is never the only way to tell mushrooms apart. Pay dots have spoken labels, tap targets are at least 44 px on phones 360 px wide and up, focus moves to each new screen, and reduced motion is respected.
+
+## Your data
+
+The game keeps your Reddit user id, username, avatar address, and your bites, calls and points, to show them in the Log, on today's board and in the Field Guide's honours. They are kept for 30 days from the last day you foraged; reading the game does not extend that. "Take my name out of the Log", under your life list, removes your name and face from everything still kept. Nothing is sent outside Reddit, and a guest's practice plate stores nothing. See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md).
 
 ## Credits and licences
 
@@ -77,6 +84,10 @@ npm run lint
 npm run build
 node tools/sim/balance.ts   # balance simulator
 FUZZ_SEEDS=100 node --experimental-strip-types --test src/server/game/fuzz.test.ts   # deeper fuzz run
+
+# sharing (global app settings; each command asks for the value)
+npx devvit settings set shareMode     # off | testers | everyone
+npx devvit settings set shareTesters  # comma-separated usernames, for testers
 
 # a local harness: the real game service in memory, every screen
 npm run build && node tools/dev/serve.ts   # http://localhost:5178/
