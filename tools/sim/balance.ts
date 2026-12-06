@@ -4,9 +4,14 @@
 //
 // Plays whole flushes with the real engine (openFlush, dealHand, foldFlush,
 // judgeTasting, judgeCall, nextOldTimerTasting) and prints, per tier, how long
-// a flush takes to crack, how many foragers die, what a bite pays, what one
-// player alone can work out, and what leaks. Everything is seeded: the same
-// command prints the same table.
+// a flush takes to crack, how many foragers die, what a bite pays, what the
+// old-timers leave behind in an empty subreddit, what one player alone can
+// work out, and what leaks. Everything is seeded: the same command prints the
+// same table.
+//
+// Every player is dealt a hand when they arrive, from the Log as it stands at
+// that moment, and keeps it for the sitting: up to three bites and at most
+// one call. A call ends the sitting, and a wrong one halves the bank.
 //
 // Two kinds of bot, and the difference matters when reading the numbers.
 //
@@ -17,7 +22,7 @@
 //     greedy    always eats the highest-paying mushroom, 3 bites
 //     cautious  one bite of the mushroom the theories think is safest
 //     caller    up to 2 bites of the safest mushroom that still pays 2 or
-//               more, and calls a standing theory at random once 3 or fewer
+//               more, then calls a standing theory at random if 3 or fewer
 //               remain
 //   The "mixed" crowd is 35% random, 25% greedy, 25% cautious, 15% caller.
 //
@@ -33,43 +38,55 @@
 //   The "people" crowd is 50% reader, 20% blind, 15% timid, 15% thrill; the
 //   "timid-heavy" crowd is 70% timid, 20% reader, 10% blind. The mix is an
 //   assumption: read the death shares as a range across crowds.
-//   Where a crowd "calls", each arrival who finds 3 or fewer theories
-//   standing calls one of them at random, three times in ten. (That flatters
-//   people: it assumes they can tell which theories still stand.)
+//   Where a crowd "calls", three arrivals in ten are callers: when they have
+//   finished eating (or died), and 3 or fewer theories stand, they call one
+//   of them at random. (That flatters people: it assumes they can tell which
+//   theories still stand.)
 //
 // Sections:
-//   crowd   Players arrive one after another, each with their own dealt hand,
-//           until one theory is left. A flush still open after 500 players
-//           counts as not cracked.
-//   stall   The same crowds with the stall-breaker: when STALL_AFTER player
-//           tastings in a row have ruled nothing out, an old-timer eats
-//           (nextOldTimerTasting, mayCrack: true).
-//   lone    One player, the seeds and their own hand, nobody else.
-//           `thorough` (oracle) wants the rule, not the points: up to 3
-//           bites, each the mushroom that splits the standing theories most
-//           evenly, stopping at death. `best case` is the luckiest possible
-//           order of up to 3 bites from the same hand: an upper bound no
-//           strategy can beat.
-//   empty   Nobody plays. First the drip the engine recommends
-//           (OLD_TIMER_DRIP tastings, mayCrack: false), then old-timers left
-//           to eat until the flush cracks or all six are dead.
 //   leaks   What a reader of the public source, or a crowd pooling its
 //           hands, could cross off beyond what the fold counts. All zero by
 //           construction; the rows are here so a regression shows.
+//   hands   Every hand the simulator deals, at the opening and mid-flush:
+//           how often the dealer had to give something up (hand.ts lists
+//           the steps), and what the plates pay.
+//   crowd   Players arrive one after another until one theory is left. A
+//           flush still open after 500 players counts as not cracked. No
+//           old-timer eats after the seeds: this is the busy subreddit.
+//   stall   The same crowds with the stall-breaker: when STALL_AFTER player
+//           tastings in a row have ruled nothing out, an old-timer eats
+//           (nextOldTimerTasting, mayCrack: true).
+//   lone    One player, the seeds and their own hand, nobody else: the
+//           visitor who arrives the minute a flush opens.
+//           `thorough` (oracle) wants the rule, not the points: up to 3
+//           bites, each the mushroom that splits the standing theories most
+//           evenly, stopping at death. `expert` (oracle) plays for the crack
+//           and nothing else: it knows which theories stand, not which is
+//           the rule, and takes the three bites most likely to leave one
+//           (it eats nothing if none could). That is "three well-chosen
+//           bites". `best case` is the luckiest possible order of up to 3
+//           bites from the same hand: an upper bound no strategy can beat.
+//   drip    Nobody plays. The old-timers go on tasting (mayCrack: false)
+//           until DRIP_UNTIL or fewer theories stand or none of them is
+//           left alive. Then one visitor arrives, is dealt a hand from that
+//           Log, and plays alone: the same reader, thorough, expert and best
+//           case.
 
 import {
+  DRIP_UNTIL,
   MAX_SEEDS,
-  OLD_TIMER_DRIP,
+  OLD_TIMER_DRIP_MAX,
   SEED_BAND,
   STALL_AFTER,
   callPay,
-  dealHand,
+  dayPoints,
   eatPay,
   flushTier,
   foldFlush,
   judgeCall,
   judgeTasting,
   nextOldTimerTasting,
+  oldTimerDripDue,
   openFlush,
   sittingOf,
   theoryCount,
@@ -80,18 +97,24 @@ import type {
   OpenedFlush,
 } from '../../src/server/engine/index.ts';
 import { seedSearchOf, showsPattern } from '../../src/server/engine/flush.ts';
-import { dealHandReport } from '../../src/server/engine/hand.ts';
-import { testBit } from '../../src/server/engine/bits.ts';
+import {
+  FINISH_UNDER,
+  RELAXATIONS,
+  dealHandReport,
+  handFacts,
+} from '../../src/server/engine/hand.ts';
 import {
   KILL_BAND,
   afterTasting,
   killVotes,
+  sameKillSet,
   standingIndices,
   theoryAt,
 } from '../../src/server/engine/theories.ts';
 import type { Standing } from '../../src/server/engine/theories.ts';
 import { traitStats } from '../../src/shared/log.ts';
 import type { LogEntry, Who } from '../../src/shared/log.ts';
+import { OLD_TIMERS } from '../../src/shared/oldtimers.ts';
 import { makeRng } from '../../src/shared/prng.ts';
 import type { Rng } from '../../src/shared/prng.ts';
 import { ruleKills } from '../../src/shared/rules.ts';
@@ -104,6 +127,7 @@ const PER_TIER = Number(process.argv[2] ?? 600);
 const MAX_PLAYERS = 500;
 const LONE_HANDS = 8;
 const POOLED_HANDS = 30;
+const SWAPPED_HANDS = 6;
 const CALL_AT = 3;
 const CALL_CHANCE = 0.3;
 const READER_NERVE = 0.3;
@@ -174,6 +198,53 @@ const lowest = <T>(
   );
 };
 
+// --- dealing ------------------------------------------------------------------
+
+// Every hand the simulator deals goes through here, so the HANDS section
+// covers them all.
+type HandTally = {
+  hands: number;
+  relaxed: number[]; // by step of the dealer's ladder
+  unsuited: number; // hands that fail 2 safe and 1 deadly under a standing theory
+  dull: number; // hands dealt with theories to tell apart, all five paying 1
+  twoRich: number; // hands with two or more mushrooms of 3 dots or more
+  rich: number; // mushrooms of 3 dots or more, summed
+  open: number; // hands dealt while more than one theory stood
+  late: number; // hands dealt with FINISH_UNDER or fewer theories standing
+  unfinishable: number; // of those, plates that could not finish the job
+};
+const newTally = (): HandTally => ({
+  hands: 0,
+  relaxed: RELAXATIONS.map(() => 0),
+  unsuited: 0,
+  dull: 0,
+  twoRich: 0,
+  rich: 0,
+  open: 0,
+  late: 0,
+  unfinishable: 0,
+});
+let tally = newTally();
+
+const deal = (fold: Fold, ref: FlushRef, uid: string): number[] => {
+  const { hand, relaxed } = dealHandReport(fold, { ...ref, uid });
+  const facts = handFacts(fold, hand);
+  tally.hands += 1;
+  tally.relaxed[relaxed] = (tally.relaxed[relaxed] ?? 0) + 1;
+  if (facts.unsuited > 0) tally.unsuited += 1;
+  if (fold.standing.count > 1) {
+    tally.open += 1;
+    tally.rich += facts.rich;
+    if (facts.rich >= 2) tally.twoRich += 1;
+    if (facts.paying === 0) tally.dull += 1;
+    if (fold.standing.count <= FINISH_UNDER) {
+      tally.late += 1;
+      if (facts.unfinishable > 0) tally.unfinishable += 1;
+    }
+  }
+  return hand;
+};
+
 // --- what a person can read off the screen ------------------------------------
 
 // Naive Bayes over the trait lines: how likely this mushroom looks to kill,
@@ -209,11 +280,13 @@ type CrowdResult = {
   banked: number; // points paid to surviving bites
   calls: number;
   rightCalls: number;
+  lostToCalls: number; // points wrong calls took out of banks
   players: number;
   deadSittings: number;
   oneDotPlates: number; // arrivals whose whole plate paid 1
   oldTimerBites: number; // stall-breaker tastings
   byBot: Map<Bot, BotTally>;
+  rows: LogEntry[]; // everything written after the seeds
 };
 
 const bitesFor = (bot: Bot, rng: Rng): number => {
@@ -274,11 +347,13 @@ const playCrowd = (
     banked: 0,
     calls: 0,
     rightCalls: 0,
+    lostToCalls: 0,
     players: 0,
     deadSittings: 0,
     oneDotPlates: 0,
     oldTimerBites: 0,
     byBot: new Map(),
+    rows,
   };
   const nextSeq = (): number => MAX_SEEDS + rows.length + 1;
 
@@ -286,40 +361,17 @@ const playCrowd = (
     const uid = `bot-${p}`;
     const who: Who = { uid, name: uid };
     const bot = pickBot(rng, crowd);
-    const left = dealHand(opened, { ...ref, uid });
+    const left = deal(fold, ref, uid);
     const bites = bitesFor(bot, rng);
     result.players += 1;
     if (left.every((id) => eatPay(id, fold.standing) === 1)) {
       result.oneDotPlates += 1;
     }
     let alive = true;
-    let called = false;
     const callsAtAll =
       bot === 'caller' || (crowd.calls && rng.next() < CALL_CHANCE);
 
-    for (let bite = 0; bite <= bites && !fold.cracked; bite++) {
-      // A caller looks at the Log before and after every bite, dead or not.
-      if (callsAtAll && !called && fold.standing.count <= CALL_AT) {
-        const guess = theoryAt(
-          opened.tier,
-          pickOne(rng, standingIndices(fold.standing))
-        ).rule;
-        const { entry } = judgeCall({
-          rule,
-          before: fold,
-          seq: nextSeq(),
-          who,
-          guess,
-          ts: NOW,
-        });
-        rows.push(entry);
-        fold = foldFlush(opened, rows);
-        called = true;
-        result.calls += 1;
-        if (entry.correct) result.rightCalls += 1;
-        if (fold.cracked) break;
-      }
-      if (!alive || bite === bites) break;
+    for (let bite = 0; bite < bites && alive && !fold.cracked; bite++) {
       const species = choose(
         bot,
         rng,
@@ -350,15 +402,40 @@ const playCrowd = (
       }
     }
 
+    // A caller calls last, dead or not: the call ends the sitting anyway.
+    if (callsAtAll && !fold.cracked && fold.standing.count <= CALL_AT) {
+      const guess = theoryAt(
+        opened.tier,
+        pickOne(rng, standingIndices(fold.standing))
+      ).rule;
+      const { entry } = judgeCall({
+        rule,
+        before: fold,
+        seq: nextSeq(),
+        who,
+        guess,
+        ts: NOW,
+      });
+      rows.push(entry);
+      fold = foldFlush(opened, rows);
+      result.calls += 1;
+      if (entry.correct) result.rightCalls += 1;
+      result.lostToCalls += sittingOf(fold, uid).lost;
+    }
+
     const sitting = sittingOf(fold, uid);
-    const tally = result.byBot.get(bot) ?? { sittings: 0, dead: 0, points: 0 };
-    tally.sittings += 1;
-    tally.points += sitting.banked + sitting.callPay;
+    const botTally = result.byBot.get(bot) ?? {
+      sittings: 0,
+      dead: 0,
+      points: 0,
+    };
+    botTally.sittings += 1;
+    botTally.points += dayPoints(sitting);
     if (sitting.dead) {
-      tally.dead += 1;
+      botTally.dead += 1;
       result.deadSittings += 1;
     }
-    result.byBot.set(bot, tally);
+    result.byBot.set(bot, botTally);
 
     if (stallBreaker && !fold.cracked && fold.idle >= STALL_AFTER) {
       const tasting = nextOldTimerTasting(opened, ref, 1000 + nextSeq(), rows, {
@@ -401,13 +478,17 @@ const playCrowd = (
 
 // --- lone -------------------------------------------------------------------
 
+type Alone = { points: number; died: boolean; standing: number };
+
 type LoneResult = {
-  start: number; // standing after the seeds
+  start: number; // standing when the visitor arrives
   standing: number; // after the thorough player's bites
   died: boolean;
   best: number; // fewest standing over every possible order of up to 3 bites
-  readerOne: { points: number; died: boolean };
-  readerThree: { points: number; died: boolean };
+  expert: { cracked: boolean; died: boolean; tried: boolean };
+  reader: Alone; // the people bot, with its nerve
+  readerOne: Alone;
+  readerThree: Alone;
 };
 
 const eatAll = (
@@ -424,22 +505,64 @@ const eatAll = (
   return standing;
 };
 
-// The reader alone with the seeds: `bites` mushrooms, least dangerous-looking
-// first, with no nerve to lose (a fixed number of bites, to compare plans).
+// The expert's sum: the best chance of leaving one theory standing with
+// `bites` bites from `left`, taking every standing theory as equally likely
+// to be the rule, and the mushroom to eat first to get it. A death ends the
+// sitting, so it only helps when a single theory condemns the mushroom.
+const crackChance = (
+  standing: Standing,
+  left: readonly number[],
+  bites: number
+): { chance: number; pick: number | null } => {
+  if (standing.count === 1) return { chance: 1, pick: null };
+  let best: { chance: number; pick: number | null } = { chance: 0, pick: null };
+  if (bites === 0) return best;
+  const n = standing.count;
+  let bestVotes = n;
+  for (const id of left) {
+    const votes = killVotes(standing, id);
+    if (votes === 0 || votes === n) continue;
+    const after = crackChance(
+      afterTasting(standing, id, false),
+      left.filter((other) => other !== id),
+      bites - 1
+    );
+    const chance = (votes === 1 ? 1 / n : 0) + ((n - votes) / n) * after.chance;
+    // On equal chances, the mushroom fewer theories condemn.
+    if (
+      chance > best.chance ||
+      (chance === best.chance && chance > 0 && votes < bestVotes)
+    ) {
+      best = { chance, pick: id };
+      bestVotes = votes;
+    }
+  }
+  return best;
+};
+
+// The reader alone with the Log as it stands (`base`: the rows after the
+// seeds). With `nerve` it is the people bot: it wants 2 dots or more and
+// stops when the next mushroom looks too likely to kill. Without, it eats a
+// fixed number of bites, least dangerous-looking first (to compare plans).
 const readerAlone = (
-  ref: FlushRef,
   opened: OpenedFlush,
+  base: readonly LogEntry[],
+  hand: readonly number[],
   uid: string,
   rng: Rng,
-  bites: number
-): { points: number; died: boolean } => {
+  bites: number,
+  nerve: boolean
+): Alone => {
   const who: Who = { uid, name: uid };
-  const rows: LogEntry[] = [];
-  const left = dealHand(opened, { ...ref, uid });
+  const rows: LogEntry[] = [...base];
+  const left = [...hand];
   let fold = foldFlush(opened, rows);
-  for (let bite = 0; bite < bites; bite++) {
+  for (let bite = 0; bite < bites && !fold.cracked; bite++) {
     const entries = [...opened.seeds, ...rows];
-    const species = lowest(rng, left, (id) => looksDeadly(entries, id));
+    const species = nerve
+      ? choose('reader', rng, left, fold, entries, bite)
+      : lowest(rng, left, (id) => looksDeadly(entries, id));
+    if (species === null) break;
     left.splice(left.indexOf(species), 1);
     const entry = judgeTasting({
       rule: opened.rule,
@@ -454,18 +577,25 @@ const readerAlone = (
     if (entry.fate === 'died') break;
   }
   const sitting = sittingOf(fold, uid);
-  return { points: sitting.banked, died: sitting.dead };
+  return {
+    points: dayPoints(sitting),
+    died: sitting.dead,
+    standing: fold.standing.count,
+  };
 };
 
+// One visitor, alone with the Log as it stands, dealt a hand from it.
 const lone = (
   ref: FlushRef,
   opened: OpenedFlush,
+  base: readonly LogEntry[],
   uid: string,
   rng: Rng
 ): LoneResult => {
   const { rule } = opened;
-  const start = foldFlush(opened, []).standing;
-  const hand = dealHand(opened, { ...ref, uid });
+  const arrival = foldFlush(opened, base);
+  const start = arrival.standing;
+  const hand = deal(arrival, ref, uid);
 
   // Thorough: split the standing theories as evenly as possible each bite.
   let standing = start;
@@ -504,46 +634,92 @@ const lone = (
       }
     }
   }
+  // Expert: plays for the crack and nothing else, knowing which theories
+  // stand but not which is the rule. Eats nothing when no three bites could
+  // do it.
+  const expert = { cracked: start.count === 1, died: false, tried: false };
+  {
+    let standingNow = start;
+    const cards = [...hand];
+    for (
+      let bitesLeft = 3;
+      bitesLeft > 0 && standingNow.count > 1;
+      bitesLeft--
+    ) {
+      const { pick } = crackChance(standingNow, cards, bitesLeft);
+      if (pick === null) break;
+      expert.tried = true;
+      cards.splice(cards.indexOf(pick), 1);
+      expert.died = ruleKills(rule, pick);
+      standingNow = afterTasting(standingNow, pick, expert.died);
+      if (expert.died) break;
+    }
+    expert.cracked = standingNow.count === 1;
+  }
+
+  const read = (bitesWanted: number, nerve: boolean): Alone =>
+    readerAlone(opened, base, hand, uid, rng, bitesWanted, nerve);
   return {
     start: start.count,
     standing: standing.count,
     died,
     best,
-    readerOne: readerAlone(ref, opened, uid, rng, 1),
-    readerThree: readerAlone(ref, opened, uid, rng, 3),
+    expert,
+    reader: read(3, true),
+    readerOne: read(1, false),
+    readerThree: read(3, false),
   };
 };
 
-// --- empty ------------------------------------------------------------------
+// --- stall-breaker and drip ---------------------------------------------------
 
-type EmptyResult = { cracked: boolean; extra: number; standing: number };
+type DripResult = {
+  rows: LogEntry[];
+  standing: number; // when the old-timers stop
+  tastings: number;
+  alive: number; // old-timers left alive
+  minutes: number; // from the opening to the last tasting
+};
 
-const oldTimersOnly = (
-  ref: FlushRef,
-  opened: OpenedFlush,
-  limit: number,
-  mayCrack: boolean
-): EmptyResult => {
+const livingOldTimers = (fold: Fold): number =>
+  OLD_TIMERS.filter((o) => fold.sittings.get(o.uid)?.dead !== true).length;
+
+// Nobody plays: the old-timers take every drip tasting that falls due, in
+// order and dated when due, as a route would run them.
+const runDrip = (ref: FlushRef, opened: OpenedFlush): DripResult => {
   const rows: LogEntry[] = [];
-  let fold = foldFlush(opened, rows);
-  let extra = 0;
-  for (let k = 1; k <= limit && !fold.cracked; k++) {
-    const tasting = nextOldTimerTasting(opened, ref, k, rows, { mayCrack });
-    if (tasting === null) break;
+  // Far enough ahead that the whole schedule is due.
+  const schedule = oldTimerDripDue(opened, ref, rows, NOW + 7 * 86_400_000);
+  let last = NOW;
+  for (const due of schedule) {
+    const tasting = nextOldTimerTasting(opened, ref, due.k, rows, {
+      mayCrack: false,
+    });
+    if (tasting === null) continue;
     rows.push(
       judgeTasting({
         rule: opened.rule,
-        before: fold,
+        before: foldFlush(opened, rows),
         seq: MAX_SEEDS + rows.length + 1,
         who: tasting.who,
         species: tasting.species,
-        ts: NOW,
+        ts: due.at,
       })
     );
-    fold = foldFlush(opened, rows);
-    extra += 1;
+    last = due.at;
   }
-  return { cracked: fold.cracked, extra, standing: fold.standing.count };
+  const fold = foldFlush(opened, rows);
+  if (fold.cracked) throw new Error('the drip cracked a flush');
+  if (fold.steps.some((step) => step.voided)) {
+    throw new Error('a drip tasting was voided');
+  }
+  return {
+    rows,
+    standing: fold.standing.count,
+    tastings: rows.length,
+    alive: livingOldTimers(fold),
+    minutes: (last - NOW) / 60_000,
+  };
 };
 
 // --- leaks ------------------------------------------------------------------
@@ -561,25 +737,51 @@ const patternLeak = (opened: OpenedFlush): number => {
 };
 
 // Standing theories that POOLED_HANDS players could cross off, without a
-// bite, by pooling their plates: any theory under which some plate would not
-// hold "at least 2 safe and 1 deadly".
-const pooledHandsLeak = (
-  ref: FlushRef,
-  opened: OpenedFlush
-): { crossedOff: number; lastResorts: number } => {
-  const standing = standingIndices(foldFlush(opened, []).standing);
+// bite, by pooling their plates and reasoning "every plate holds at least 2
+// safe and 1 deadly": any theory under which some plate would not.
+const pooledHandsLeak = (ref: FlushRef, opened: OpenedFlush): number => {
+  const fold = foldFlush(opened, []);
+  const standing = standingIndices(fold.standing);
   const refuted = new Set<number>();
-  let lastResorts = 0;
   for (let h = 0; h < POOLED_HANDS; h++) {
-    const deal = dealHandReport(opened, { ...ref, uid: `pool-${h}` });
-    if (deal.lastResort) lastResorts += 1;
+    const hand = deal(fold, ref, `pool-${h}`);
     for (const index of standing) {
-      const kills = theoryAt(opened.tier, index).kills;
-      const deadly = deal.hand.filter((id) => testBit(kills, id)).length;
+      const { rule } = theoryAt(opened.tier, index);
+      const deadly = hand.filter((id) => ruleKills(rule, id)).length;
       if (deadly < 1 || deadly > 3) refuted.add(index);
     }
   }
-  return { crossedOff: refuted.size, lastResorts };
+  return refuted.size;
+};
+
+// Hands that come out differently when another standing theory is the hidden
+// rule behind the same public record (the same seeds, rows and barred list).
+// `rows` is a Log some way into the flush; the opening is tried as well.
+const swappedRuleLeak = (
+  ref: FlushRef,
+  opened: OpenedFlush,
+  rows: readonly LogEntry[]
+): number => {
+  let changed = 0;
+  const logs: (readonly LogEntry[])[] = [[], rows];
+  for (const log of logs) {
+    const fold = foldFlush(opened, log);
+    if (fold.cracked) continue;
+    const others = standingIndices(fold.standing)
+      .map((index) => theoryAt(opened.tier, index).rule)
+      .filter((rule) => !sameKillSet(rule, opened.rule));
+    for (const rule of [others[0], others[others.length - 1]]) {
+      if (rule === undefined) continue;
+      const forged = foldFlush({ ...opened, rule }, log);
+      for (let h = 0; h < SWAPPED_HANDS; h++) {
+        const key = { ...ref, uid: `swap-${h}` };
+        const a = dealHandReport(fold, key).hand;
+        const b = dealHandReport(forged, key).hand;
+        if (a.join() !== b.join()) changed += 1;
+      }
+    }
+  }
+  return changed;
 };
 
 // --- collect ----------------------------------------------------------------
@@ -620,10 +822,10 @@ const spread = (values: readonly number[]): string =>
     ? 'n/a'
     : `${quantile(values, 0.5)} / ${quantile(values, 0.9)} / ${Math.max(...values)}`;
 
-const rows: [string, string[]][] = [];
+const table: [string, string[]][] = [];
 const row = (label: string): string[] => {
   const cells: string[] = [];
-  rows.push([label, cells]);
+  table.push([label, cells]);
   return cells;
 };
 
@@ -635,14 +837,32 @@ const r = {
   seedActual: row('standing after seeds (median, min to max)'),
   seedCount: row('seed tastings (median, min to max)'),
   seedDeaths: row('seed tastings that die'),
+  seedAlive: row('old-timers alive after the seeds (median, min)'),
   seedPattern: row('flushes opening with a "2+ eaten, all dead" line'),
   seedSearch: row('seed search: drafts tried (median / max), fell back'),
   g0: row(''),
-  leakHead: row('LEAKS (theories crossed off beyond the fold; should be 0)'),
-  leakPattern: row('by knowing how seeds are made (max over flushes)'),
-  leakHands: row(`by pooling ${POOLED_HANDS} dealt hands, no bites (max)`),
-  leakLast: row('hands dealt by last resort'),
+  leakHead: row('LEAKS (should all be 0)'),
+  leakPattern: row('theories a reader of the seed generator could cross off'),
+  leakHands: row(
+    `theories ${POOLED_HANDS} pooled opening hands could cross off`
+  ),
+  leakSwap: row('hands that change with another standing theory hidden'),
   g1: row(''),
+  handHead: row('HANDS (every hand dealt below, opening and mid-flush)'),
+  handRelaxed: row('dealer gave nothing up'),
+  handSteps: row(
+    `gave way at step ${RELAXATIONS.slice(1)
+      .map((_, i) => i + 1)
+      .join(' / ')} (hands)`
+  ),
+  handUnsuited: row('hands not 2 safe + 1 deadly under some standing theory'),
+  handRich: row('plates with two or more mushrooms of 3+ dots'),
+  handRichMean: row('mushrooms of 3+ dots per plate (mean)'),
+  handDull: row('dull plates (all five pay 1, theories still to tell apart)'),
+  handLate: row(
+    `plates dealt with ${FINISH_UNDER} or fewer standing / that cannot finish the job`
+  ),
+  g2: row(''),
   mixedHead: row('CROWD, ORACLE BOTS (mixed)'),
   cracked: row('flushes cracked'),
   tastings: row('player tastings to crack (median / p90 / max)'),
@@ -656,7 +876,7 @@ const r = {
   allRandom: row('all random: cracked, Log entries (median / p90 / max)'),
   allGreedy: row('all greedy: cracked, Log entries (median / p90 / max)'),
   allCautious: row('all cautious: cracked, Log entries (median / p90 / max)'),
-  g2: row(''),
+  g3: row(''),
   peopleHead: row(
     'CROWD, PEOPLE BOTS (50% reader, 20% blind, 15% timid, 15% thrill)'
   ),
@@ -669,19 +889,20 @@ const r = {
   pDyingSittings: row('sittings that end dead'),
   pOneDot: row('arrivals whose whole plate pays 1 dot'),
   pCalls: row('calls made, share correct'),
+  pCallCost: row('points a wrong call took from the bank (mean)'),
   pReader: row('reader: points per sitting / sittings dead'),
   pBlind: row('blind: points per sitting / sittings dead'),
   pTimid: row('timid: points per sitting / sittings dead'),
   pThrill: row('thrill: points per sitting / sittings dead'),
   pSilentLog: row('nobody calls: Log entries at crack'),
   pSilentOver: row('nobody calls: over 80 or never / one-dot plates'),
-  g3: row(''),
+  g4: row(''),
   timidHead: row('CROWD, TIMID-HEAVY (70% timid, 20% reader, 10% blind)'),
   tLog: row('Log entries at crack (median / p90 / max)'),
   tOver80: row('flushes over 80 Log entries, or never cracked'),
   tDying: row('player tastings that die / sittings that end dead'),
   tOneDot: row('arrivals whose whole plate pays 1 dot'),
-  g4: row(''),
+  g5: row(''),
   stallHead: row(
     `STALL-BREAKER (old-timer eats after ${STALL_AFTER} idle player tastings)`
   ),
@@ -694,36 +915,49 @@ const r = {
   sCautiousBites: row(
     'all cautious (oracle): old-timer tastings per flush (mean / max)'
   ),
-  g5: row(''),
-  loneHead: row('LONE (seeds + own hand only)'),
+  g6: row(''),
+  loneHead: row('LONE AT THE OPENING (seeds + own hand only)'),
   loneBlindCall: row('blind call straight after seeds: worth (points)'),
   loneStanding: row(
     'thorough: standing after up to 3 bites (median / p90 / max)'
   ),
-  loneDeduce: row('thorough: left with exactly one theory (rule deduced)'),
+  loneDeduce: row('thorough: cracks it (one theory left)'),
   loneCall: row(
     'thorough: a call afterwards is worth (points; 0 once cracked)'
   ),
   loneDied: row('thorough: dies along the way'),
-  loneBest: row('best case: some 3 bites leave exactly one theory'),
+  loneExpert: row('expert (plays for the crack): cracks it / dies'),
+  loneBest: row('best case: some 3 bites crack it'),
   loneBestStanding: row('best case standing (median / p90 / max)'),
+  loneReader: row('reader: cracks it / dies / points'),
   loneReaderOne: row('reader, one bite: points / dies'),
   loneReaderThree: row('reader, three bites: points / dies'),
-  g6: row(''),
-  emptyHead: row('EMPTY (old-timers only)'),
-  dripStanding: row('after the drip budget: standing (median / p90 / max)'),
-  dripCount: row('after the drip budget: tastings taken (budget)'),
-  emptyCracked: row('left to it, old-timers crack before all six die'),
-  emptyExtra: row('left to it, extra tastings (median / p90 / max)'),
-  emptyStanding: row(
-    'left to it, standing when they stop (median / p90 / max)'
+  g7: row(''),
+  dripHead: row(
+    `DRIP (nobody plays; old-timers taste until ${DRIP_UNTIL} or fewer stand)`
   ),
+  dripStanding: row('standing when the drip ends (median / p90 / max)'),
+  dripEnds: row(`ends at ${DRIP_UNTIL} or fewer / with every old-timer dead`),
+  dripSplit: row('ends with 2 / 3 / 4 / more standing (share of flushes)'),
+  dripCount: row(
+    `drip tastings (median / p90 / max; the cap is ${OLD_TIMER_DRIP_MAX})`
+  ),
+  dripHours: row('hours from opening to the last one (median / p90 / max)'),
+  dripAlive: row('old-timers alive at the end (median, min)'),
+  dripLog: row('Log entries the visitor finds (median / p90 / max)'),
+  afterHead: row('then one visitor, alone:'),
+  afterReader: row('  reader: cracks it / dies / points'),
+  afterReaderThree: row('  reader, all three bites: cracks it / dies'),
+  afterReaderCall: row('  reader: a call after the bites is worth (points)'),
+  afterThorough: row('  thorough (oracle): cracks it / dies'),
+  afterExpert: row('  expert (plays for the crack): cracks it / dies'),
+  afterBest: row('  best case: some 3 bites crack it'),
 };
 
 const botLine = (results: readonly CrowdResult[], bot: Bot): string => {
   const tallies = results.flatMap((c) => {
-    const tally = c.byBot.get(bot);
-    return tally === undefined ? [] : [tally];
+    const one = c.byBot.get(bot);
+    return one === undefined ? [] : [one];
   });
   const sittings = sum(tallies.map((t) => t.sittings));
   if (sittings === 0) return 'n/a';
@@ -747,15 +981,27 @@ const callLine = (results: readonly CrowdResult[]): string => {
   const calls = sum(results.map((c) => c.calls));
   return `${(calls / results.length).toFixed(2)} per flush, ${calls === 0 ? 'n/a' : pct(sum(results.map((c) => c.rightCalls)) / calls)}`;
 };
+const shareOf = <T>(items: readonly T[], test: (item: T) => boolean): string =>
+  pct(items.filter(test).length / items.length);
+// A call is one guess among what stands: worth callPay(n) / n points. With
+// one theory standing the flush is cracked and takes no call: worth 0.
+const callWorth = (n: number): number => (n < 2 ? 0 : callPay(n) / n);
+const aloneLine = (results: readonly Alone[]): string =>
+  `${shareOf(results, (x) => x.standing === 1)} / ${shareOf(results, (x) => x.died)} / ${mean(results.map((x) => x.points)).toFixed(2)}`;
+const pointsLine = (results: readonly Alone[]): string =>
+  `${mean(results.map((x) => x.points)).toFixed(2)} / ${shareOf(results, (x) => x.died)}`;
 
 for (const tier of TIERS) {
   const refs = refsFor(tier);
   const rng = makeRng(`balance-${tier}`);
   const band = SEED_BAND[tier];
+  tally = newTally();
 
   const flushes = refs.map((ref) => ({ ref, opened: openFlush(ref, NOW) }));
   const opened = flushes.map((f) => f.opened);
-  const afterSeeds = opened.map((o) => foldFlush(o, []).standing.count);
+  const openings = opened.map((o) => foldFlush(o, []));
+  const afterSeeds = openings.map((fold) => fold.standing.count);
+  const aliveAfterSeeds = openings.map(livingOldTimers);
   const seedCounts = opened.map((o) => o.seeds.length);
   const seedDeaths = sum(
     opened.map((o) => o.seeds.filter((s) => s.fate === 'died').length)
@@ -790,20 +1036,15 @@ for (const tier of TIERS) {
     `${quantile(seedCounts, 0.5)}, ${Math.min(...seedCounts)} to ${Math.max(...seedCounts)}`
   );
   r.seedDeaths.push(pct(seedDeaths / sum(seedCounts)));
+  r.seedAlive.push(
+    `${quantile(aliveAfterSeeds, 0.5)}, ${Math.min(...aliveAfterSeeds)}`
+  );
   r.seedPattern.push(pct(allDeadLine.length / opened.length));
   r.seedSearch.push(
     `${quantile(
       searches.map((s) => s.attempts),
       0.5
     )} / ${Math.max(...searches.map((s) => s.attempts))}, ${searches.filter((s) => s.fallback).length}`
-  );
-
-  const pooled = flushes.map((f) => pooledHandsLeak(f.ref, f.opened));
-  r.leakHead.push(`${flushes.length} flushes`);
-  r.leakPattern.push(String(Math.max(...opened.map(patternLeak))));
-  r.leakHands.push(String(Math.max(...pooled.map((p) => p.crossedOff))));
-  r.leakLast.push(
-    `${sum(pooled.map((p) => p.lastResorts))} of ${flushes.length * POOLED_HANDS}`
   );
 
   const run = (crowd: Crowd, stallBreaker = false): CrowdResult[] =>
@@ -873,6 +1114,12 @@ for (const tier of TIERS) {
     );
   r.pOneDot.push(oneDot(people));
   r.pCalls.push(callLine(people));
+  const wrongCalls = sum(people.map((c) => c.calls - c.rightCalls));
+  r.pCallCost.push(
+    wrongCalls === 0
+      ? 'n/a'
+      : (sum(people.map((c) => c.lostToCalls)) / wrongCalls).toFixed(2)
+  );
   r.pReader.push(botLine(people, 'reader'));
   r.pBlind.push(botLine(people, 'random'));
   r.pTimid.push(botLine(people, 'timid'));
@@ -919,46 +1166,117 @@ for (const tier of TIERS) {
   const lones: LoneResult[] = [];
   for (const f of flushes) {
     for (let h = 0; h < LONE_HANDS; h++)
-      lones.push(lone(f.ref, f.opened, `lone-${h}`, rng));
+      lones.push(lone(f.ref, f.opened, [], `lone-${h}`, rng));
   }
-  // A call is one guess among what stands: worth callPay(n) / n points. With
-  // one theory standing the flush is cracked and takes no call: worth 0.
-  const callWorth = (n: number): number => (n < 2 ? 0 : callPay(n) / n);
   r.loneHead.push(`${lones.length} hands`);
   r.loneBlindCall.push(mean(afterSeeds.map(callWorth)).toFixed(2));
   r.loneStanding.push(spread(lones.map((l) => l.standing)));
-  r.loneDeduce.push(
-    pct(lones.filter((l) => l.standing === 1).length / lones.length)
-  );
+  r.loneDeduce.push(shareOf(lones, (l) => l.standing === 1));
   r.loneCall.push(mean(lones.map((l) => callWorth(l.standing))).toFixed(2));
-  r.loneDied.push(pct(lones.filter((l) => l.died).length / lones.length));
-  r.loneBest.push(pct(lones.filter((l) => l.best === 1).length / lones.length));
+  r.loneDied.push(shareOf(lones, (l) => l.died));
+  r.loneExpert.push(
+    `${shareOf(lones, (l) => l.expert.cracked)} / ${shareOf(lones, (l) => l.expert.died)}`
+  );
+  r.loneBest.push(shareOf(lones, (l) => l.best === 1));
   r.loneBestStanding.push(spread(lones.map((l) => l.best)));
-  const readerLine = (results: readonly LoneResult['readerOne'][]): string =>
-    `${mean(results.map((x) => x.points)).toFixed(2)} / ${pct(results.filter((x) => x.died).length / results.length)}`;
-  r.loneReaderOne.push(readerLine(lones.map((l) => l.readerOne)));
-  r.loneReaderThree.push(readerLine(lones.map((l) => l.readerThree)));
+  r.loneReader.push(aloneLine(lones.map((l) => l.reader)));
+  r.loneReaderOne.push(pointsLine(lones.map((l) => l.readerOne)));
+  r.loneReaderThree.push(pointsLine(lones.map((l) => l.readerThree)));
 
-  const drip = flushes.map((f) =>
-    oldTimersOnly(f.ref, f.opened, OLD_TIMER_DRIP[tier], false)
+  const drips = flushes.map((f) => runDrip(f.ref, f.opened));
+  const ends = drips.map((d) => d.standing);
+  r.dripHead.push(`${drips.length} flushes`);
+  r.dripStanding.push(spread(ends));
+  r.dripEnds.push(
+    `${shareOf(drips, (d) => d.standing <= DRIP_UNTIL)} / ${shareOf(drips, (d) => d.standing > DRIP_UNTIL && d.alive === 0)}`
   );
-  const empties = flushes.map((f) => oldTimersOnly(f.ref, f.opened, 200, true));
-  r.emptyHead.push(`${empties.length} flushes`);
-  r.dripStanding.push(spread(drip.map((e) => e.standing)));
-  r.dripCount.push(
-    `${mean(drip.map((e) => e.extra)).toFixed(2)} (${OLD_TIMER_DRIP[tier]})`
+  r.dripSplit.push(
+    [2, 3, 4]
+      .map((n) => shareOf(ends, (e) => e === n))
+      .concat(shareOf(ends, (e) => e > 4))
+      .join(' / ')
   );
-  r.emptyCracked.push(
-    pct(empties.filter((e) => e.cracked).length / empties.length)
+  r.dripCount.push(spread(drips.map((d) => d.tastings)));
+  const taken = drips.filter((d) => d.tastings > 0);
+  r.dripHours.push(
+    taken.length === 0
+      ? 'n/a'
+      : [0.5, 0.9, 1]
+          .map((q) =>
+            (
+              quantile(
+                taken.map((d) => d.minutes),
+                q
+              ) / 60
+            ).toFixed(1)
+          )
+          .join(' / ')
   );
-  r.emptyExtra.push(spread(empties.map((e) => e.extra)));
-  r.emptyStanding.push(spread(empties.map((e) => e.standing)));
+  r.dripAlive.push(
+    `${quantile(
+      drips.map((d) => d.alive),
+      0.5
+    )}, ${Math.min(...drips.map((d) => d.alive))}`
+  );
+  r.dripLog.push(
+    spread(drips.map((d, i) => (opened[i]?.seeds.length ?? 0) + d.tastings))
+  );
+  const visitors: LoneResult[] = [];
+  flushes.forEach((f, i) => {
+    const base = drips[i]?.rows ?? [];
+    for (let h = 0; h < LONE_HANDS; h++)
+      visitors.push(lone(f.ref, f.opened, base, `visitor-${h}`, rng));
+  });
+  r.afterHead.push(`${visitors.length} hands`);
+  r.afterReader.push(aloneLine(visitors.map((v) => v.reader)));
+  r.afterReaderThree.push(
+    `${shareOf(visitors, (v) => v.readerThree.standing === 1)} / ${shareOf(visitors, (v) => v.readerThree.died)}`
+  );
+  r.afterReaderCall.push(
+    mean(visitors.map((v) => callWorth(v.reader.standing))).toFixed(2)
+  );
+  r.afterThorough.push(
+    `${shareOf(visitors, (v) => v.standing === 1)} / ${shareOf(visitors, (v) => v.died)}`
+  );
+  r.afterExpert.push(
+    `${shareOf(visitors, (v) => v.expert.cracked)} / ${shareOf(visitors, (v) => v.expert.died)}`
+  );
+  r.afterBest.push(shareOf(visitors, (v) => v.best === 1));
+
+  // Leaks last, so that the hands they deal are counted with the rest. The
+  // mid-flush Log for the swap test is the first half of a people-crowd Log.
+  r.leakHead.push(`${flushes.length} flushes`);
+  r.leakPattern.push(String(Math.max(...opened.map(patternLeak))));
+  r.leakHands.push(
+    String(Math.max(...flushes.map((f) => pooledHandsLeak(f.ref, f.opened))))
+  );
+  r.leakSwap.push(
+    `${sum(
+      flushes.map((f, i) => {
+        const log = people[i]?.rows ?? [];
+        return swappedRuleLeak(
+          f.ref,
+          f.opened,
+          log.slice(0, Math.floor(log.length / 2))
+        );
+      })
+    )}`
+  );
+
+  r.handHead.push(`${tally.hands} hands`);
+  r.handRelaxed.push(pct((tally.relaxed[0] ?? 0) / tally.hands));
+  r.handSteps.push(tally.relaxed.slice(1).join(' / '));
+  r.handUnsuited.push(String(tally.unsuited));
+  r.handRich.push(pct(tally.twoRich / tally.open));
+  r.handRichMean.push((tally.rich / tally.open).toFixed(2));
+  r.handDull.push(String(tally.dull));
+  r.handLate.push(`${tally.late} / ${tally.unfinishable}`);
 }
 
 const widths = [
-  Math.max(...rows.map(([label]) => label.length)),
+  Math.max(...table.map(([label]) => label.length)),
   ...TIERS.map((_, i) =>
-    Math.max(8, ...rows.map(([, cells]) => (cells[i] ?? '').length))
+    Math.max(8, ...table.map(([, cells]) => (cells[i] ?? '').length))
   ),
 ];
 const line = (cells: readonly string[]): string =>
@@ -974,4 +1292,4 @@ console.log(
 console.log('');
 console.log(line(['', 'tier 1', 'tier 2', 'tier 3']));
 console.log(line(widths.map((w) => '-'.repeat(w))));
-for (const [label, cells] of rows) console.log(line([label, ...cells]));
+for (const [label, cells] of table) console.log(line([label, ...cells]));

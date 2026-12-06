@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MAX_BITES, bitesLeft, dayPoints } from '../../shared/log.ts';
 import type { LogEntry, Who } from '../../shared/log.ts';
 import { makeRng } from '../../shared/prng.ts';
 import { ruleKills } from '../../shared/rules.ts';
 import type { Rule, Tier } from '../../shared/rules.ts';
 import { SPECIES_COUNT, speciesIdFromIndices } from '../../shared/species.ts';
 import {
-  MAX_BITES,
   foldLog,
   guessStatus,
   publicFold,
+  refutedBy,
   sittingOf,
 } from './fold.ts';
 import { callPay, eatPay } from './scoring.ts';
@@ -147,16 +148,20 @@ test('a wrong call strikes out the theory it named, once, however phrased', () =
   ];
   const fold = foldLog(1, log);
   assert.deepEqual(
-    fold.steps.map((s) => [s.standingBefore, s.eliminated]),
+    fold.steps.map((s) => [s.standingBefore, s.eliminated, s.voided]),
     [
-      [21, 15],
-      [6, 1],
-      [5, 0],
-      [5, 0],
+      [21, 15, false],
+      [6, 1, false],
+      // Refused after the fact: these two cost their callers nothing.
+      [5, 0, true],
+      [5, 0, true],
     ]
   );
   assert.equal(isStanding(fold.standing, theoryIndex(1, hasPaleGills)), false);
-  // "lacks no-ring" is "has a ring": striking one strikes the other.
+  assert.equal(sittingOf(fold, player(2).uid).called, true);
+  assert.equal(sittingOf(fold, player(3).uid).called, false);
+  assert.equal(sittingOf(fold, player(4).uid).called, false);
+  // "is not bare" is "has a ring": striking one strikes the other.
   const lacksBare: Rule = {
     tier: 1,
     a: { trait: 'ring', value: 1, has: false },
@@ -166,16 +171,26 @@ test('a wrong call strikes out the theory it named, once, however phrased', () =
   assert.equal(struck.standing.count, 20);
 });
 
-test('a wrong call that was never a theory, or is of another tier, removes nothing', () => {
+test('a wrong call that was never a theory, or is of another tier, is void', () => {
   const lacksFunnel: Rule = {
     tier: 1,
     a: { trait: 'cap', value: 3, has: false },
   };
-  assert.equal(
-    foldLog(1, [wrong(1, player(1), lacksFunnel)]).standing.count,
-    21
+  const never = foldLog(1, [
+    eat(hasRing, 1, player(1), bare),
+    wrong(2, player(1), lacksFunnel),
+  ]);
+  assert.equal(never.standing.count, 15);
+  assert.equal(never.steps[1]?.voided, true);
+  // The call is not spent and the bank is not touched.
+  const sitting = sittingOf(never, player(1).uid);
+  assert.deepEqual(
+    [sitting.called, sitting.banked, sitting.lost],
+    [false, eatPay(bare, everyTheory(1)), 0]
   );
-  assert.equal(foldLog(2, [wrong(1, player(1), hasRing)]).standing.count, 174);
+  const otherTier = foldLog(2, [wrong(1, player(1), hasRing)]);
+  assert.equal(otherTier.standing.count, 266);
+  assert.equal(otherTier.steps[0]?.voided, true);
 });
 
 test('a correct call removes nothing', () => {
@@ -370,6 +385,7 @@ test('a call made after the crack is void: no pay, no Called it', () => {
     called: false,
     banked: 0,
     callPay: 0,
+    lost: 0,
   });
   assert.deepEqual(fold.crackedAt, cracked.crackedAt);
 });
@@ -465,26 +481,161 @@ test('the fold banks what each bite was worth in seq order, and death empties th
     [first, second]
   );
   assert.equal(sittingOf(two, one.uid).banked, first + second);
+  assert.equal(dayPoints(sittingOf(two, one.uid)), first + second);
+  assert.equal(bitesLeft(sittingOf(two, one.uid)), 1);
 
-  const three = foldLog(1, [
-    eat(hasRing, 1, one, bare),
-    eat(hasRing, 2, one, bare2),
-    right(3, one, 2),
-    eat(hasRing, 4, one, s0),
-  ]);
+  const three = foldLog(1, [...two.entries, eat(hasRing, 3, one, s0)]);
   const sitting = sittingOf(three, one.uid);
   assert.deepEqual(
-    [sitting.dead, sitting.banked, sitting.called],
-    [true, 0, true]
+    [sitting.dead, sitting.banked, sitting.lost, dayPoints(sitting)],
+    [true, 0, 0, 0]
   );
-  // What a call paid is kept apart; whether death takes it too is not for
-  // the engine to say.
-  assert.equal(sitting.callPay, callPay(three.steps[2]?.standingBefore ?? 0));
+  assert.equal(bitesLeft(sitting), 0);
   // A stranger has an empty sitting, and the copy is the caller's to keep.
   const stranger = sittingOf(three, 'nobody');
   assert.deepEqual(stranger.eaten, []);
+  assert.equal(bitesLeft(stranger), MAX_BITES);
   sitting.eaten.push(-1);
   assert.equal(sittingOf(three, one.uid).eaten.includes(-1), false);
+});
+
+// --- the call as a stake -----------------------------------------------------------
+
+test('a call ends the sitting: nothing is eaten after it', () => {
+  const one = player(1);
+  for (const call of [right(2, one, 15), wrong(2, one, hasPaleGills, 15)]) {
+    const fold = foldLog(1, [
+      eat(hasRing, 1, one, bare),
+      call,
+      eat(hasRing, 3, one, bare2), // void: the call ended the sitting
+      eat(hasRing, 4, one, s0), // and so the death that would have followed
+    ]);
+    assert.deepEqual(
+      fold.steps.map((s) => s.voided),
+      [false, false, true, true]
+    );
+    const sitting = sittingOf(fold, one.uid);
+    assert.deepEqual(sitting.eaten, [bare]);
+    assert.deepEqual([sitting.dead, sitting.called], [false, true]);
+    assert.equal(bitesLeft(sitting), 0);
+    assert.deepEqual([fold.tastings, fold.dead], [1, 0]);
+  }
+});
+
+test('a correct call pays by what stood and leaves the bank alone', () => {
+  const one = player(1);
+  const fold = foldLog(1, [
+    eat(hasRing, 1, one, bare),
+    eat(hasRing, 2, one, bare2),
+    right(3, one, 2),
+  ]);
+  const sitting = sittingOf(fold, one.uid);
+  const banked = (fold.steps[0]?.pay ?? 0) + (fold.steps[1]?.pay ?? 0);
+  assert.ok(banked >= 2);
+  assert.equal(sitting.callPay, callPay(fold.steps[2]?.standingBefore ?? 0));
+  assert.deepEqual([sitting.banked, sitting.lost], [banked, 0]);
+  assert.equal(dayPoints(sitting), banked + sitting.callPay);
+});
+
+test('a wrong call halves the bank, rounded down, and is struck through', () => {
+  // Bank 1, 2, 3, ... points by eating mushrooms that pay known amounts, then
+  // call wrong: half is kept, the odd point is lost.
+  const one = player(1);
+  const hasDome: Rule = { tier: 1, a: { trait: 'cap', value: 1, has: true } };
+  const bites = [bare, bare2, speciesIdFromIndices([0, 2, 2, 0, 1, 0])];
+  const seen = new Set<number>();
+  for (let n = 1; n <= bites.length; n++) {
+    const eaten = bites
+      .slice(0, n)
+      .map((id, i) => eat(hasRing, i + 1, one, id));
+    const before = foldLog(1, eaten);
+    const banked = sittingOf(before, one.uid).banked;
+    assert.ok(isStanding(before.standing, theoryIndex(1, hasDome)));
+    const fold = foldLog(1, [...eaten, wrong(n + 1, one, hasDome)]);
+    const sitting = sittingOf(fold, one.uid);
+    assert.equal(sitting.banked, Math.floor(banked / 2));
+    assert.equal(sitting.lost, banked - Math.floor(banked / 2));
+    assert.deepEqual([sitting.called, sitting.callPay], [true, 0]);
+    assert.equal(dayPoints(sitting), Math.floor(banked / 2));
+    // Struck through for everyone.
+    assert.equal(fold.standing.count, before.standing.count - 1);
+    assert.equal(fold.steps[n]?.pay, 0);
+    seen.add(banked % 2);
+  }
+  assert.equal(seen.size, 2, 'both an odd and an even bank were halved');
+  // Nothing banked, nothing lost: a wrong call before the first bite.
+  const empty = sittingOf(foldLog(1, [wrong(1, one, hasPaleGills)]), one.uid);
+  assert.deepEqual([empty.banked, empty.lost, empty.called], [0, 0, true]);
+});
+
+test('the dead may still call once: nothing to lose, paid if right', () => {
+  const one = player(1);
+  const two = player(2);
+  const died = [
+    eat(hasRing, 1, one, bare),
+    eat(hasRing, 2, one, s0), // one dies with points in the bank
+    eat(hasRing, 3, two, s1), // two dies at once
+  ];
+  const before = foldLog(1, died);
+  const fold = foldLog(1, [
+    ...died,
+    right(4, one, 2),
+    wrong(5, two, hasPaleGills, 2),
+    right(6, two, 2), // void: one call each
+  ]);
+  const first = sittingOf(fold, one.uid);
+  assert.deepEqual(
+    [first.dead, first.banked, first.lost, first.called],
+    [true, 0, 0, true]
+  );
+  assert.equal(first.callPay, callPay(before.standing.count));
+  assert.equal(dayPoints(first), first.callPay);
+  const second = sittingOf(fold, two.uid);
+  assert.deepEqual(
+    [second.dead, second.banked, second.lost, second.callPay],
+    [true, 0, 0, 0]
+  );
+  assert.equal(dayPoints(second), 0);
+  assert.deepEqual(
+    fold.steps.slice(3).map((s) => s.voided),
+    [false, false, true]
+  );
+});
+
+test('refutedBy names the first entry that contradicts a guess', () => {
+  const hester: Who = {
+    uid: 'oldtimer:hester',
+    name: 'Hester',
+    oldTimer: true,
+  };
+  const log = [
+    eat(hasRing, 1, hester, bare), // lived: rules out what kills `bare`
+    eat(hasRing, 2, ambrose, s0), // died: rules out what spares s0
+    eat(hasRing, 3, player(1), bare2),
+    wrong(4, player(2), hasPaleGills, 4),
+    wrong(5, player(3), hasPaleGills, 3), // void: already struck
+  ];
+  const fold = foldLog(1, log);
+  assert.deepEqual(fold.entries, log);
+  // "has pores" kills `bare`, and Hester ate one and lived.
+  const hasPores: Rule = {
+    tier: 1,
+    a: { trait: 'under', value: 2, has: true },
+  };
+  assert.equal(refutedBy(fold, hasPores), log[0]);
+  // "has a funnel cap" spares s0, which killed Ambrose; `bare2` (a funnel
+  // cap that was survived) contradicts it too, but later.
+  assert.equal(refutedBy(fold, hasFunnel), log[1]);
+  // Struck through by a wrong call: that call, not the void one after it.
+  assert.equal(refutedBy(fold, hasPaleGills), log[3]);
+  // Still standing: nothing in the Log contradicts it.
+  assert.equal(refutedBy(fold, hasRing), null);
+  // Barred from the start: ruled out, but by no entry.
+  const barred = foldLog(1, [], [hasFunnel]);
+  assert.equal(guessStatus(barred, hasFunnel), 'ruled-out');
+  assert.equal(refutedBy(barred, hasFunnel), null);
+  // Entries arriving out of order are still searched in seq order.
+  assert.equal(refutedBy(foldLog(1, [...log].reverse()), hasFunnel), log[1]);
 });
 
 test('a Log that contradicts itself is flagged and claims nothing', () => {
@@ -571,6 +722,7 @@ test('publicFold is plain data with no theory set in it', () => {
   const { log, rule } = struckToOne();
   const fold = foldLog(1, [eat(rule, 30, player(1), s0), ...log.slice(0, 5)]);
   const shown = publicFold(fold);
+  assert.equal(JSON.stringify(shown).includes('entries'), false);
   assert.deepEqual(Object.keys(shown).sort(), [
     'contradicted',
     'cracked',

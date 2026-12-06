@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MAX_STANDING } from '../../shared/log.ts';
-import { describeRule, ruleKills } from '../../shared/rules.ts';
+import {
+  describeRule,
+  ruleKills,
+  ruleLiterals,
+  ruleTraits,
+} from '../../shared/rules.ts';
 import type { Rule, Tier } from '../../shared/rules.ts';
 import { SPECIES_COUNT } from '../../shared/species.ts';
 import { popcount, testBit } from './bits.ts';
@@ -29,9 +34,14 @@ const TIERS: readonly Tier[] = [1, 2, 3];
 const negations = (rule: Rule): number =>
   (rule.a.has ? 0 : 1) + (rule.tier === 1 || rule.b.has ? 0 : 1);
 
-test('the chosen bands give 21, 174 and 134 theories', () => {
+test('the chosen bands give 21, 266 and 134 theories', () => {
+  assert.deepEqual(KILL_BAND, {
+    1: { min: 20, max: 55 },
+    2: { min: 16, max: 40 },
+    3: { min: 20, max: 55 },
+  });
   assert.equal(theorySet(1).theories.length, 21);
-  assert.equal(theorySet(2).theories.length, 174);
+  assert.equal(theorySet(2).theories.length, 266);
   assert.equal(theorySet(3).theories.length, 134);
 });
 
@@ -76,10 +86,26 @@ test('the sentence shapes are as documented', () => {
     12
   );
   assert.ok(theorySet(1).theories.every((t) => negations(t.rule) === 0));
-  assert.ok(theorySet(2).theories.every((t) => negations(t.rule) === 1));
   assert.ok(theorySet(3).theories.every((t) => negations(t.rule) === 0));
-  // In a mixed pair the "has" literal is spoken first.
-  assert.ok(theorySet(2).theories.every((t) => t.rule.a.has));
+  // Tier 2: 254 rules where one trait condemns and one pardons, and the 12
+  // where both condemn, every one of those built on the ring.
+  const tierTwo = theorySet(2).theories.map((t) => t.rule);
+  assert.equal(tierTwo.filter((rule) => negations(rule) === 1).length, 254);
+  const bothCondemn = tierTwo.filter((rule) => negations(rule) === 0);
+  assert.equal(bothCondemn.length, 12);
+  for (const rule of bothCondemn) {
+    const traits = ruleTraits(rule);
+    assert.ok(traits.includes('ring'));
+    assert.ok(traits.includes('stem') || traits.includes('under'));
+    assert.equal(popcount(killSet(rule)), SPECIES_COUNT / 6);
+  }
+  assert.ok(
+    bothCondemn
+      .map(describeRule)
+      .includes('Deadly if it has a ring and has pores.')
+  );
+  // In a mixed pair the condemning literal is spoken first.
+  assert.ok(tierTwo.every((rule) => rule.a.has));
 });
 
 test('every theory is of its tier, inside the band, and its kill set is right', () => {
@@ -116,13 +142,16 @@ test('no two theories of a tier kill the same species', () => {
 
 test('a duplicate kill set is represented by its most natural phrasing', () => {
   const sentences = theorySet(1).theories.map((t) => describeRule(t.rule));
-  assert.ok(sentences.includes('Deadly if it has a ring'));
-  assert.ok(sentences.includes('Deadly if it has no ring'));
-  // "lacks a ring" and "lacks bare" are the same two rules and were merged.
+  assert.ok(sentences.includes('Deadly if it has a ring.'));
+  assert.ok(sentences.includes('Deadly if it has no ring.'));
+  // "not ringed" and "not bare" are the same two rules and were merged: a
+  // theory never denies a ring value.
   assert.ok(theorySet(1).theories.every((t) => t.rule.a.has));
   for (const tier of TIERS) {
     for (const theory of theorySet(tier).theories) {
-      assert.doesNotMatch(describeRule(theory.rule), /lacks a ring/);
+      for (const literal of ruleLiterals(theory.rule)) {
+        assert.ok(literal.trait !== 'ring' || literal.has);
+      }
     }
   }
 });
@@ -219,7 +248,7 @@ test('a guess is matched to a theory by what it kills, not how it is phrased', (
 });
 
 test('rules outside the band are not theories', () => {
-  // "has a ring and has stripes" kills 12.5%: too few.
+  // "has a ring and is striped" kills 12.5%: too few.
   const ringAndStripes: Rule = {
     tier: 2,
     a: { trait: 'ring', value: 0, has: true },
@@ -227,7 +256,17 @@ test('rules outside the band are not theories', () => {
   };
   assert.equal(popcount(killSet(ringAndStripes)), 180);
   assert.equal(isTheory(2, ringAndStripes), false);
-  // "lacks a funnel cap" kills 80%: too many.
+  // "has a ring and has pores" kills 16.7%: inside the band since it went
+  // down to 16%.
+  assert.equal(
+    isTheory(2, {
+      tier: 2,
+      a: { trait: 'ring', value: 0, has: true },
+      b: { trait: 'under', value: 2, has: true },
+    }),
+    true
+  );
+  // "has no funnel cap" kills 80%: too many.
   assert.equal(
     isTheory(1, { tier: 1, a: { trait: 'cap', value: 3, has: false } }),
     false

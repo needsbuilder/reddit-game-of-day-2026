@@ -5,15 +5,18 @@ import { OLD_TIMERS } from '../../shared/oldtimers.ts';
 import {
   describeRule,
   ruleKills,
+  ruleLiterals,
   ruleTraits,
   traitSlot,
 } from '../../shared/rules.ts';
 import { SPECIES_COUNT, traitIndices } from '../../shared/species.ts';
 import { flushTier } from './calendar.ts';
 import {
+  DRIP_UNTIL,
   FIRST_PLAYER_SEQ,
   MAX_SEEDS,
-  OLD_TIMER_DRIP,
+  MAX_SEED_DEATHS,
+  OLD_TIMER_DRIP_MAX,
   foldFlush,
   nextOldTimerTasting,
   oldTimerDripDue,
@@ -133,7 +136,7 @@ test('a different salt hides different rules', () => {
       describeRule(openFlush({ ...ref, salt: salt(`salt-${i}`) }, NOW).rule)
     );
   }
-  // 20 draws from 174 rules: a handful of repeats at most.
+  // 20 draws from 266 rules: a handful of repeats at most.
   assert.ok(sentences.size >= 15, `${sentences.size} distinct rules`);
 });
 
@@ -194,7 +197,7 @@ test('the seed search lands without falling back', () => {
 });
 
 test('every flush opens with two or more deaths on a value the rule condemns', () => {
-  // Tier 2 rules read "has X and lacks Y". The pattern is built on X: a pair
+  // Most tier 2 rules read "X and not Y". The pattern is built on X: a pair
   // of survivors sharing the pardon Y would look like any other survivors.
   let tierTwo = 0;
   for (let s = 0; s < 40; s++) {
@@ -206,7 +209,7 @@ test('every flush opens with two or more deaths on a value the rule condemns', (
         );
         if (tier === 2) tierTwo += 1;
         assert.equal(rule.a.has, true);
-        const condemned = [rule.a, ...(rule.tier === 3 ? [rule.b] : [])];
+        const condemned = ruleLiterals(rule).filter((literal) => literal.has);
         const shown = condemned.some((literal) => {
           const slot = traitSlot(literal.trait);
           const sharing = seeds.filter(
@@ -221,6 +224,30 @@ test('every flush opens with two or more deaths on a value the rule condemns', (
     }
   }
   assert.ok(tierTwo >= 100);
+});
+
+test('the seeds leave at least two old-timers alive to go on tasting', () => {
+  assert.equal(MAX_SEED_DEATHS, 4);
+  let fewest = OLD_TIMERS.length;
+  for (let s = 0; s < 30; s++) {
+    for (let day = 1; day <= 7; day++) {
+      for (let flush = 1; flush <= 2; flush++) {
+        const opened = openFlush(
+          { ...ref, salt: salt(`alive-${s}`), day, flush },
+          NOW
+        );
+        const fold = foldFlush(opened, []);
+        const alive = OLD_TIMERS.filter(
+          (o) => fold.sittings.get(o.uid)?.dead !== true
+        ).length;
+        assert.ok(alive >= 2, `${alive} alive: salt ${s} day ${day}`);
+        assert.equal(alive, OLD_TIMERS.length - fold.dead);
+        fewest = Math.min(fewest, alive);
+      }
+    }
+  }
+  // The limit is a limit, not a habit: some flushes do open with only two.
+  assert.equal(fewest, 2);
 });
 
 test('knowing how seeds are made rules out nothing the fold still counts', () => {
@@ -254,7 +281,7 @@ test('barred lists exactly what the published pages already exclude', () => {
     assert.ok(three !== undefined && four !== undefined);
     assert.deepEqual([one.tier, two.tier, three.tier, four.tier], [1, 2, 3, 3]);
     // Nothing came before Monday's first flush, and a one-trait rule bars no
-    // pair of traits: the tier 2 flush after it starts from all 174.
+    // pair of traits: the tier 2 flush after it starts from all 266.
     assert.deepEqual(one.barred, []);
     assert.deepEqual(two.barred, []);
     if (ruleTraits(two.rule).includes(one.rule.a.trait)) sharesTrait += 1;
@@ -408,26 +435,39 @@ test('a later old-timer tasting is by a living old-timer and of something new', 
   assert.ok(cracked > 0, 'with mayCrack the old-timers can finish a flush');
 });
 
-test('with mayCrack false the old-timers never crack a flush', () => {
-  let stopped = 0;
+test('with mayCrack false the old-timers never crack a flush, and stop at four theories', () => {
+  assert.equal(DRIP_UNTIL, 4);
+  let reached = 0;
+  let flushes = 0;
   for (let day = 1; day <= 28; day++) {
     const key = { ...ref, salt: salt('no-crack'), day };
     const opened = openFlush(key, NOW);
     const rows: LogEntry[] = [];
     for (let k = 1; k <= 40; k++) {
+      const before = foldFlush(opened, rows).standing.count;
       const tasting = nextOldTimerTasting(opened, key, k, rows, {
         mayCrack: false,
       });
       if (tasting === null) continue;
+      assert.ok(before > DRIP_UNTIL, `ate with ${before} standing`);
       taste(opened, rows, tasting);
       const fold = foldFlush(opened, rows);
       assert.equal(fold.cracked, false, `day ${day} k ${k}`);
       assert.ok(fold.standing.count >= 2);
+      // An old-timer never spends a tasting on a settled mushroom.
+      assert.ok((fold.steps[fold.steps.length - 1]?.eliminated ?? 0) > 0);
     }
-    if (foldFlush(opened, rows).standing.count === 2) stopped += 1;
+    const end = foldFlush(opened, rows);
+    const alive = OLD_TIMERS.filter(
+      (o) => end.sittings.get(o.uid)?.dead !== true
+    ).length;
+    // They stop for one of two reasons only.
+    assert.ok(end.standing.count <= DRIP_UNTIL || alive === 0, `day ${day}`);
+    flushes += 1;
+    if (end.standing.count <= DRIP_UNTIL) reached += 1;
   }
-  // They do get close; they just leave the last step to a player.
-  assert.ok(stopped > 0);
+  // Nearly always it is the first reason: the patch is left for one visitor.
+  assert.ok(reached >= 0.9 * flushes, `${reached} of ${flushes}`);
 });
 
 test('no old-timer eats in a cracked flush', () => {
@@ -505,37 +545,135 @@ test('when every old-timer is dead there is no later tasting', () => {
   }
 });
 
-test('the drip: none on tier 1, three on tiers 2 and 3, at fixed times', () => {
-  assert.deepEqual(OLD_TIMER_DRIP, { 1: 0, 2: 3, 3: 3 });
-  const HOUR = 3_600_000;
+test('the drip falls due at fixed times: 20 to 40 minutes in, then every 40 to 90', () => {
+  assert.equal(OLD_TIMER_DRIP_MAX, 12);
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  let scheduled = 0;
   for (let day = 1; day <= 14; day++) {
     const key = { ...ref, day };
     const opened = openFlush(key, NOW);
-    const budget = OLD_TIMER_DRIP[opened.tier];
-    assert.deepEqual(oldTimerDripDue(opened, key, NOW), []);
-    assert.deepEqual(oldTimerDripDue(opened, key, NOW - HOUR), []);
-    const all = oldTimerDripDue(opened, key, NOW + 24 * HOUR);
+    if (foldFlush(opened, []).standing.count <= DRIP_UNTIL) {
+      // Nothing to drip towards (a tier 1 flush that opened on four or fewer).
+      assert.deepEqual(oldTimerDripDue(opened, key, [], NOW + 48 * HOUR), []);
+      continue;
+    }
+    scheduled += 1;
+    assert.deepEqual(oldTimerDripDue(opened, key, [], NOW), []);
+    assert.deepEqual(oldTimerDripDue(opened, key, [], NOW - HOUR), []);
+    assert.deepEqual(oldTimerDripDue(opened, key, [], NOW + 19 * MINUTE), []);
+    const all = oldTimerDripDue(opened, key, [], NOW + 48 * HOUR);
     assert.deepEqual(
-      all,
-      [1, 2, 3].filter((k) => k <= budget)
+      all.map((due) => due.k),
+      Array.from({ length: OLD_TIMER_DRIP_MAX }, (_, i) => i + 1)
     );
-    // Each tasting falls due 40 to 90 minutes after the one before.
-    let before = 0;
-    let last = NOW;
-    for (let at = NOW; at <= NOW + 5 * HOUR; at += 60_000) {
-      const due = oldTimerDripDue(opened, key, at);
+    all.forEach((due, i) => {
+      const gap = (due.at - (all[i - 1]?.at ?? NOW)) / MINUTE;
+      assert.ok(Number.isInteger(gap));
+      if (i === 0) assert.ok(gap >= 20 && gap <= 40, `first after ${gap}`);
+      else assert.ok(gap >= 40 && gap <= 90, `then after ${gap}`);
+      // Due from its own instant on, and not a millisecond before.
       assert.deepEqual(
-        due,
-        all.slice(0, due.length),
-        'k falls due in order and stays due'
+        oldTimerDripDue(opened, key, [], due.at),
+        all.slice(0, i + 1)
       );
-      if (due.length > before) {
-        const gap = (at - last) / 60_000;
-        assert.ok(gap >= 40 && gap <= 90, `gap of ${gap} minutes`);
-        before = due.length;
-        last = at;
+      assert.deepEqual(
+        oldTimerDripDue(opened, key, [], due.at - 1),
+        all.slice(0, i)
+      );
+    });
+    // openedAt moves the whole schedule and changes nothing else.
+    const later = openFlush(key, NOW + HOUR);
+    assert.deepEqual(
+      oldTimerDripDue(later, key, [], NOW + 49 * HOUR),
+      all.map((due) => ({ k: due.k, at: due.at + HOUR }))
+    );
+  }
+  assert.ok(scheduled >= 10);
+});
+
+test('the drip as a route runs it: in order, dated when due, until four stand', () => {
+  const HOUR = 3_600_000;
+  let ended = 0;
+  for (let day = 1; day <= 21; day++) {
+    const key = { ...ref, salt: salt('drip-route'), day };
+    const opened = openFlush(key, NOW);
+    const rows: LogEntry[] = [];
+    const claimed = new Set<number>();
+    // A request every half hour for a day and a half, nobody playing.
+    for (let now = NOW; now <= NOW + 36 * HOUR; now += HOUR / 2) {
+      for (const due of oldTimerDripDue(opened, key, rows, now)) {
+        assert.ok(due.at <= now);
+        if (claimed.has(due.k)) continue; // hSetNX
+        claimed.add(due.k);
+        const tasting = nextOldTimerTasting(opened, key, due.k, rows, {
+          mayCrack: false,
+        });
+        if (tasting === null) break;
+        rows.push(
+          judgeTasting({
+            rule: opened.rule,
+            before: foldFlush(opened, rows),
+            seq: MAX_SEEDS + rows.length + 1,
+            who: tasting.who,
+            species: tasting.species,
+            ts: due.at,
+          })
+        );
       }
     }
-    assert.equal(before, budget);
+    const fold = foldFlush(opened, rows);
+    assert.equal(fold.cracked, false);
+    assert.ok(fold.steps.every((step) => !step.voided));
+    // In the Log in the order they fell due, each dated at its due time.
+    const times = rows.map((row) => row.ts);
+    assert.deepEqual(
+      [...times].sort((a, b) => a - b),
+      times
+    );
+    assert.ok(rows.length <= OLD_TIMER_DRIP_MAX);
+    for (const row of rows) assert.equal(row.who.oldTimer, true);
+    // Once it is over nothing is due, however late it gets.
+    const alive = OLD_TIMERS.filter(
+      (o) => fold.sittings.get(o.uid)?.dead !== true
+    ).length;
+    if (fold.standing.count <= DRIP_UNTIL || alive === 0) {
+      ended += 1;
+      assert.deepEqual(oldTimerDripDue(opened, key, rows, NOW + 99 * HOUR), []);
+    }
+  }
+  assert.ok(ended >= 20, `${ended} of 21 drips ran to their end`);
+});
+
+test('a drip tasting already in the Log is not offered again', () => {
+  const key = { ...ref, day: 6 };
+  const opened = openFlush(key, NOW);
+  const late = NOW + 3 * 3_600_000;
+  const [first, second] = oldTimerDripDue(opened, key, [], late);
+  assert.ok(first !== undefined && second !== undefined);
+  const rows: LogEntry[] = [];
+  const tasting = nextOldTimerTasting(opened, key, first.k, rows, {
+    mayCrack: false,
+  });
+  assert.ok(tasting !== null);
+  rows.push(
+    judgeTasting({
+      rule: opened.rule,
+      before: foldFlush(opened, rows),
+      seq: MAX_SEEDS + 1,
+      who: tasting.who,
+      species: tasting.species,
+      ts: first.at,
+    })
+  );
+  const after = oldTimerDripDue(opened, key, rows, late);
+  if (foldFlush(opened, rows).standing.count > DRIP_UNTIL) {
+    assert.deepEqual(after[0], second);
+    assert.equal(
+      after.some((due) => due.k === first.k),
+      false
+    );
+  } else {
+    assert.deepEqual(after, []);
   }
 });

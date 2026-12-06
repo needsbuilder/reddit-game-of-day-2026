@@ -59,7 +59,8 @@ export const judgeTasting = (args: {
  * hidden rule kills, however it is phrased. A correct call's entry does not
  * carry the rule; a wrong call's entry carries a copy of the guess, to be
  * shown struck through. pay is 5 + 3 x ceil(log2(standing)) for a correct
- * call, else 0.
+ * call, else 0. What a wrong call costs (half the caller's bank) is not on
+ * the row: the fold takes it, and sittingOf(fold, uid).lost says how much.
  *
  * Throws when `before` is cracked: the rule is on the field-guide page by
  * then, and a call would be five points for copying it out. Throws on a

@@ -1,0 +1,316 @@
+// GET /api/patch, and the last step of every other route: put today's patch
+// in order (patch.ts), read what this viewer needs, and assemble the
+// PatchState. Cheap enough to call every few seconds: nine or ten reads, and
+// no writes once the patch and the viewer are in order.
+//
+// A read also finishes what an earlier request of the same player left
+// undone: their numbers (player.ts, settlePlayer) and their name for the
+// day's Log. Both are housekeeping. If the store refuses the writes, the read
+// is served without them and the next one tries again.
+
+import type {
+  BoardRow,
+  Page,
+  PatchState,
+  SittingState,
+  StreakState,
+} from '../../shared/api.ts';
+import { encodeGuest, parsePostCard } from '../../shared/api.ts';
+import { OLD_TIMERS } from '../../shared/oldtimers.ts';
+import { dateOfDay, flushTier, sittingOf } from '../engine/index.ts';
+import type { ViewerId } from '../reddit.ts';
+import { describeError } from './errors.ts';
+import { seatGuest } from './guest.ts';
+import { DAY, KEYS, NAMES, SIT } from './keys.ts';
+import { loadPatch } from './patch.ts';
+import type { Deps, Patch } from './patch.ts';
+import {
+  daysOwed,
+  owesSettling,
+  readSeat,
+  saveFace,
+  settlePlayer,
+  tryLock,
+} from './player.ts';
+import type { Seat } from './player.ts';
+import {
+  parseFace,
+  parseHonourNames,
+  parsePageRecord,
+  parseUserState,
+} from './records.ts';
+import type { UserState } from './records.ts';
+import {
+  flushState,
+  pageOf,
+  playerSittingState,
+  sittingState,
+  streakState,
+  weekdayName,
+} from './state.ts';
+
+/** What every request brings with it. */
+export type Req = {
+  /** The clock, epoch ms. The day is worked out from this and nothing else. */
+  now: number;
+  /** null for a logged-out visitor. */
+  viewer: ViewerId | null;
+  /** The postData of the post being looked at, unparsed. */
+  post: unknown;
+  /** A guest's token, as sent. Ignored for a logged-in viewer. */
+  guest: string | null;
+};
+
+const BOARD_SIZE = 10;
+
+/** Today's cracked pages, oldest first, with their honours' names. */
+export const pagesOf = (
+  day: number,
+  meta: Record<string, string>,
+  names: Record<string, string>
+): Page[] => {
+  const pages: Page[] = [];
+  for (let flush = 1; meta[DAY.open(flush)] !== undefined; flush++) {
+    const record = parsePageRecord(meta[DAY.page(flush)]);
+    if (record === null) continue;
+    pages.push(
+      pageOf(day, record, parseHonourNames(names[NAMES.honours(flush)]))
+    );
+  }
+  return pages;
+};
+
+const countOf = (text: string | undefined): number =>
+  text !== undefined && /^\d{1,9}$/.test(text) ? Number(text) : 0;
+
+/**
+ * A share mark as the player should see it. A reply that was started and
+ * never recorded counts as made once its request must be over: nobody can say
+ * whether Reddit took it, and a second reply is worse than none (play.ts).
+ */
+export const SHARE_PENDING_MS = 60_000;
+
+export const shareStanding = (
+  mark: string | undefined,
+  now: number
+): 'none' | 'in-flight' | 'shared' => {
+  if (mark === undefined) return 'none';
+  if (!mark.startsWith('pending:')) return 'shared';
+  const since = Number(mark.slice('pending:'.length));
+  return Number.isFinite(since) && now - since < SHARE_PENDING_MS
+    ? 'in-flight'
+    : 'shared';
+};
+
+// The player's numbers, brought up to date if they are owed anything and the
+// lock can be had. `locked`: the caller holds the player's lock already (an
+// eat, a call, a share). Otherwise the lock is tried for, and a read that
+// finds it taken leaves the work to whoever holds it.
+const settled = async (
+  deps: Deps,
+  patch: Patch,
+  viewer: ViewerId,
+  seat: Seat | null,
+  user: UserState,
+  pastSitting: boolean,
+  now: number,
+  locked: boolean
+): Promise<UserState> => {
+  const owes = owesSettling({
+    user,
+    today: patch.day,
+    sitting: seat === null ? null : sittingOf(seat.view.fold, viewer.uid),
+    pastSitting,
+  });
+  if (!owes) return user;
+  try {
+    if (locked) {
+      return await settlePlayer(deps, patch, viewer.uid, seat, now, false);
+    }
+    const release = await tryLock(deps, viewer.uid, now);
+    if (release === null) return user;
+    try {
+      return await settlePlayer(deps, patch, viewer.uid, seat, now, true);
+    } finally {
+      await release();
+    }
+  } catch (error) {
+    console.error(
+      `[read] a player's numbers were not brought up to date: ${describeError(error)}`
+    );
+    return user;
+  }
+};
+
+/** What a read gives an action besides the state: the viewer's seat. */
+export type Reading = {
+  state: PatchState;
+  /** A logged-in viewer's seat, exactly as the state shows it. */
+  seat: Seat | null;
+};
+
+/**
+ * The complete state for one viewer, as of now, and the seat it was built
+ * from. `locked` says the caller holds the viewer's lock.
+ */
+export const readFull = async (
+  deps: Deps,
+  req: Req,
+  locked: boolean
+): Promise<Reading> => {
+  const { store } = deps;
+  const patch = await loadPatch(deps, req.now);
+  const { cfg, day, meta, open } = patch;
+  const { viewer } = req;
+
+  const [names, counts] = await Promise.all([
+    store.hGetAll(KEYS.names(day)),
+    store.hGetAll(KEYS.oldTimerCounts),
+  ]);
+
+  let sitting: SittingState | null = null;
+  let streak: StreakState | null = null;
+  let guest: string | null = null;
+  let seat: Seat | null = null;
+  if (viewer !== null) {
+    const [found, shareMark, userText] = await Promise.all([
+      readSeat(deps, patch, viewer.uid),
+      store.hGet(KEYS.sittings(day), SIT.share(viewer.uid)),
+      store.get(KEYS.user(viewer.uid)),
+    ]);
+    seat = found;
+    let user = parseUserState(userText);
+    // Only on the first visit of a day, and for those who have no record:
+    // did they sit down on a day that may not be in their numbers yet?
+    const past = await Promise.all(
+      daysOwed(user, day).map((owed) =>
+        store.hGet(KEYS.sittings(owed), SIT.sitting(viewer.uid))
+      )
+    );
+    // Whatever an earlier request of theirs left undone is finished here.
+    user = await settled(
+      deps,
+      patch,
+      viewer,
+      seat,
+      user,
+      past.some((record) => record !== undefined),
+      req.now,
+      locked
+    );
+    if (seat !== null) {
+      const field = NAMES.forager(viewer.uid);
+      if (names[field] === undefined) {
+        try {
+          names[field] = await saveFace(deps, patch, viewer, req.now, false);
+        } catch (error) {
+          console.error(
+            `[read] a forager's name was not saved: ${describeError(error)}`
+          );
+        }
+      }
+      sitting = playerSittingState({
+        view: seat.view,
+        closed: seat.closed,
+        hand: seat.record.hand,
+        uid: viewer.uid,
+        shared: shareStanding(shareMark, req.now) === 'shared',
+      });
+    }
+    streak = streakState(user, day);
+  } else {
+    const guestSeat = await seatGuest(deps, patch, req.guest);
+    if (guestSeat !== null) {
+      guest = encodeGuest(guestSeat.token);
+      sitting = sittingState({
+        view: guestSeat.view,
+        closed: guestSeat.closed,
+        hand: guestSeat.hand,
+        sitting: guestSeat.sitting,
+        bites: guestSeat.bites,
+        callCorrect: null,
+        mayCall: false,
+        shared: false,
+      });
+    }
+  }
+
+  // Read after the sync above, so a player's own new score is on it.
+  const top = await store.zRange(KEYS.board(day), 0, BOARD_SIZE - 1, {
+    by: 'rank',
+    reverse: true,
+  });
+
+  const flush = flushState(open);
+  const pages = pagesOf(day, meta, names);
+  const faceOf = (uid: string) => parseFace(names[NAMES.forager(uid)]);
+  const board: BoardRow[] = top.map(({ member, score }) => ({
+    uid: member,
+    name: faceOf(member)?.name ?? 'a forager',
+    points: score,
+  }));
+
+  // Avatars only for the foragers this state shows.
+  const shown = new Set<string>();
+  for (const line of [...flush.seeds, ...flush.log]) shown.add(line.who.uid);
+  for (const row of board) shown.add(row.uid);
+  for (const page of pages) {
+    for (const who of [page.honours.canary?.who, page.honours.calledIt?.who]) {
+      if (who !== null && who !== undefined) shown.add(who.uid);
+    }
+  }
+  const faces: Record<string, string> = {};
+  for (const uid of shown) {
+    const avatar = faceOf(uid)?.avatar;
+    if (avatar !== null && avatar !== undefined) faces[uid] = avatar;
+  }
+
+  const date = dateOfDay(cfg.launch, day);
+  const card = parsePostCard(req.post);
+  const postUrl = meta[DAY.post] === undefined ? undefined : meta[DAY.url];
+  const sum = (pick: (page: Page) => number): number =>
+    pages.reduce((total, page) => total + pick(page), 0);
+
+  const state: PatchState = {
+    now: req.now,
+    viewer:
+      viewer === null
+        ? { kind: 'guest' }
+        : {
+            kind: 'player',
+            uid: viewer.uid,
+            name: viewer.name,
+            avatar: viewer.avatar,
+          },
+    today: {
+      day,
+      no: day,
+      date,
+      weekday: weekdayName(date),
+      baseTier: flushTier(cfg.launch, day, 1),
+      cracked: pages.length,
+      tastings: flush.tastings + sum((page) => page.tastings),
+      fed: flush.fed + sum((page) => page.fed),
+      dead: flush.dead + sum((page) => page.dead),
+      postUrl: postUrl ?? null,
+    },
+    post: { day: card?.day ?? null, isToday: card?.day === day },
+    flush,
+    pages,
+    sitting,
+    guest,
+    streak,
+    oldTimers: OLD_TIMERS.map((oldTimer) => ({
+      uid: oldTimer.uid,
+      name: oldTimer.name,
+      deaths: countOf(counts[oldTimer.uid]),
+    })),
+    faces,
+    board,
+  };
+  return { state, seat };
+};
+
+/** The complete state for one viewer, as of now. */
+export const readState = async (deps: Deps, req: Req): Promise<PatchState> =>
+  (await readFull(deps, req, false)).state;

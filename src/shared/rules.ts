@@ -7,7 +7,10 @@ import type { TraitKey } from './species.ts';
 /** 1 = one trait. 2 = two traits, both needed. 3 = two traits, either. */
 export type Tier = 1 | 2 | 3;
 
-/** "has a funnel cap" / "lacks a funnel cap". value indexes the trait's values. */
+/**
+ * One trait value, asserted (has: true) or denied (has: false): "has a funnel
+ * cap" / "has no funnel cap". value indexes the trait's values.
+ */
 export type Literal = { trait: TraitKey; value: number; has: boolean };
 
 /** a and b are always on different traits. */
@@ -120,21 +123,45 @@ export const copyRule = (rule: Rule): Rule =>
 
 // --- wording (drafts; a human edits copy later) -----------------------------
 
-// What goes after "has" / "lacks" on a chip. Two values are absences rather
-// than things ("plain", "bare"), so they are phrased the other way round below.
-const CHIP: Record<TraitKey, readonly string[]> = {
+// What a rule says about each trait value: [it is so, it is not so]. Each
+// trait has its own predicate, so a sentence never needs "lacks": a cap shape,
+// a stem and an underside are things a mushroom has or has not; a colour and
+// a marking are things it is or is not. The ring has two values, so "not
+// ringed" and "bare" are the same words.
+const SAID: Record<TraitKey, readonly (readonly [string, string])[]> = {
   cap: [
-    'a button cap',
-    'a dome cap',
-    'a flat cap',
-    'a funnel cap',
-    'a bell cap',
+    ['has a button cap', 'has no button cap'],
+    ['has a dome cap', 'has no dome cap'],
+    ['has a flat cap', 'has no flat cap'],
+    ['has a funnel cap', 'has no funnel cap'],
+    ['has a bell cap', 'has no bell cap'],
   ],
-  colour: ['a bone cap', 'an ochre cap', 'a madder cap', 'a slate cap'],
-  marks: ['no markings', 'spots', 'stripes', 'scales'],
-  stem: ['a slender stem', 'a stout stem', 'a crooked stem'],
-  ring: ['a ring', 'no ring'],
-  under: ['pale gills', 'dark gills', 'pores'],
+  colour: [
+    ['is bone', 'is not bone'],
+    ['is ochre', 'is not ochre'],
+    ['is madder red', 'is not madder red'],
+    ['is slate', 'is not slate'],
+  ],
+  marks: [
+    ['is plain', 'is not plain'],
+    ['is spotted', 'is not spotted'],
+    ['is striped', 'is not striped'],
+    ['is scaly', 'is not scaly'],
+  ],
+  stem: [
+    ['has a slender stem', 'has no slender stem'],
+    ['has a stout stem', 'has no stout stem'],
+    ['has a crooked stem', 'has no crooked stem'],
+  ],
+  ring: [
+    ['has a ring', 'has no ring'],
+    ['has no ring', 'has a ring'],
+  ],
+  under: [
+    ['has pale gills', 'has no pale gills'],
+    ['has dark gills', 'has no dark gills'],
+    ['has pores', 'has no pores'],
+  ],
 };
 
 // Short labels for trait statistics: "ringed: 9 eaten, 9 dead".
@@ -147,53 +174,72 @@ const STAT: Record<TraitKey, readonly string[]> = {
   under: ['pale gills', 'dark gills', 'pores'],
 };
 
-const labelAt = (
-  table: Record<TraitKey, readonly string[]>,
-  trait: TraitKey,
-  value: number
-): string => {
-  const label = table[trait][value];
+/** The label of a trait value in statistics: "funnel cap", "ringed". */
+export const traitValueLabel = (trait: TraitKey, value: number): string => {
+  const label = STAT[trait][value];
   if (label === undefined) {
     throw new RangeError(`no value ${value} for trait ${trait}`);
   }
   return label;
 };
 
-/** The noun on a Call it chip: "a funnel cap", "spots", "no ring". */
-export const chipLabel = (trait: TraitKey, value: number): string =>
-  labelAt(CHIP, trait, value);
-
-/** The label of a trait value in statistics: "funnel cap", "ringed". */
-export const traitValueLabel = (trait: TraitKey, value: number): string =>
-  labelAt(STAT, trait, value);
-
-// The values that mean "nothing there", and what their presence is called.
-const ABSENCES: readonly { trait: TraitKey; value: number; thing: string }[] = [
-  { trait: 'marks', value: 0, thing: 'markings' },
-  { trait: 'ring', value: 1, thing: 'a ring' },
-];
-
-/** "has a ring", "lacks stripes", "has no markings", "has a ring" (for lacks bare). */
-export const describeLiteral = (literal: Literal): string => {
-  const absence = ABSENCES.find(
-    (a) => a.trait === literal.trait && a.value === literal.value
-  );
-  if (absence !== undefined) {
-    // "has plain" is "has no markings"; "lacks plain" is "has markings".
-    return literal.has
-      ? `has ${chipLabel(literal.trait, literal.value)}`
-      : `has ${absence.thing}`;
+/**
+ * What a literal says, as it stands in a rule sentence and on a Call it chip:
+ * "has a funnel cap", "has no funnel cap", "is slate", "is not slate", "has
+ * a ring", "has no ring".
+ */
+export const chipLabel = (literal: Literal): string => {
+  const said = SAID[literal.trait][literal.value];
+  if (said === undefined) {
+    throw new RangeError(
+      `no value ${literal.value} for trait ${literal.trait}`
+    );
   }
-  const verb = literal.has ? 'has' : 'lacks';
-  return `${verb} ${chipLabel(literal.trait, literal.value)}`;
+  return said[literal.has ? 0 : 1];
 };
 
-/** The sentence shown to players: "Deadly if it has a ring and lacks stripes". */
+/** The word between the two halves of a two-trait rule. */
+export const ruleJoiner = (tier: 2 | 3): 'and' | 'or' =>
+  tier === 2 ? 'and' : 'or';
+
+/** The sentence shown to players: "Deadly if it is slate and has no ring." */
 export const describeRule = (rule: Rule): string => {
-  if (rule.tier === 1) return `Deadly if it ${describeLiteral(rule.a)}`;
-  const joiner = rule.tier === 2 ? 'and' : 'or';
-  return `Deadly if it ${describeLiteral(rule.a)} ${joiner} ${describeLiteral(rule.b)}`;
+  if (rule.tier === 1) return `Deadly if it ${chipLabel(rule.a)}.`;
+  return `Deadly if it ${chipLabel(rule.a)} ${ruleJoiner(rule.tier)} ${chipLabel(rule.b)}.`;
 };
+
+/** One chip of the Call it builder: a literal and the words on it. */
+export type Chip = { literal: Literal; label: string };
+
+/**
+ * The chips for one trait: for each value the "yes" chip, then the "no" chip.
+ * The ring gives two chips, not four ("has a ring", "has no ring"), both as
+ * "yes" literals. Fresh objects on every call.
+ */
+export const traitChips = (trait: TraitKey): Chip[] => {
+  const size = traitSize(trait);
+  const yes: Chip[] = [];
+  for (let value = 0; value < size; value++) {
+    const literal: Literal = { trait, value, has: true };
+    yes.push({ literal, label: chipLabel(literal) });
+  }
+  return yes.flatMap((chip): Chip[] => {
+    const literal: Literal = { ...chip.literal, has: false };
+    const label = chipLabel(literal);
+    // A "no" that some other value's "yes" already says is left out.
+    return yes.some((other) => other.label === label)
+      ? [chip]
+      : [chip, { literal, label }];
+  });
+};
+
+/**
+ * Every chip of the Call it builder, in TRAITS order: 40 of them. A rule is
+ * built as { tier, a: chip.literal } or { tier, a, b } with two chips of
+ * different traits; which pairs can be the rule at all is theoryRules(tier)
+ * on the server.
+ */
+export const callChips = (): Chip[] => TRAITS.flatMap((t) => traitChips(t.key));
 
 /** The line on the plate that announces the day's form. */
 export const tierAnnouncement = (tier: Tier): string => {

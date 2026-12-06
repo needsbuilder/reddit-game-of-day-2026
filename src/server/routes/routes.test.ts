@@ -1,0 +1,165 @@
+// The routes outside Reddit. There is no Devvit request context in a test
+// process, so every call into the game fails the way a store outage would.
+// That is the point: whatever goes wrong, every /api route still answers JSON
+// with a stable code, and every /internal route answers what Reddit expects.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseAppConfig } from '@devvit/shared-types/schemas/config-file.v1.js';
+import { readFileSync } from 'node:fs';
+import { isRecord } from '../../shared/rules.ts';
+import { api } from './api.ts';
+import { cron } from './cron.ts';
+import { menu } from './menu.ts';
+import { triggers } from './triggers.ts';
+
+const logged: string[] = [];
+console.error = (...args: unknown[]): void => {
+  logged.push(args.map(String).join(' '));
+};
+console.log = console.error;
+
+const json = { 'Content-Type': 'application/json' };
+
+const ask = async (
+  app: typeof api,
+  method: 'GET' | 'POST',
+  path: string,
+  body?: string
+): Promise<{ status: number; body: unknown }> => {
+  const res = await app.request(path, {
+    method,
+    headers: json,
+    ...(body === undefined ? {} : { body }),
+  });
+  const parsed: unknown = await res.json();
+  return { status: res.status, body: parsed };
+};
+
+test('every /api route answers an outage with 503 and a code to retry on', async () => {
+  const rule = { tier: 1, a: { trait: 'ring', value: 0, has: true } };
+  const calls: ['GET' | 'POST', string, string?][] = [
+    ['GET', '/patch'],
+    ['GET', '/patch?guest=1.1.'],
+    ['POST', '/sitting/start'],
+    ['POST', '/sitting/start', '{"guest":"1.1."}'],
+    ['POST', '/eat', '{"species":3}'],
+    ['POST', '/call', JSON.stringify({ rule })],
+    ['POST', '/share', '{"text":"Never again."}'],
+    ['GET', '/lifelist'],
+    ['GET', '/guide'],
+    ['GET', '/guide?offset=20'],
+    ['GET', '/guide/3'],
+  ];
+  for (const [method, path, body] of calls) {
+    const out = await ask(api, method, path, body);
+    assert.equal(out.status, 503, `${method} ${path}`);
+    assert.ok(isRecord(out.body));
+    assert.equal(out.body['ok'], false);
+    assert.equal(out.body['code'], 'unavailable');
+    // The message is ours, not the fault's.
+    assert.equal(
+      out.body['message'],
+      'The patch is out of reach just now. Try again in a moment.'
+    );
+  }
+  assert.ok(logged.every((line) => line.startsWith('[api] ')));
+  // One line per failure, and the actions are timed besides.
+  assert.equal(
+    logged.filter((line) => line.includes(' failed: ')).length,
+    calls.length
+  );
+  const timed = logged.filter((line) => / took \d+ ms$/.test(line));
+  assert.deepEqual(
+    timed.map((line) => line.split(' ')[1]).sort(),
+    ['call', 'eat', 'share', 'start', 'start']
+  );
+  assert.equal(logged.length, calls.length + timed.length);
+});
+
+test('every /api route refuses a body or a parameter that is not to the contract', async () => {
+  logged.length = 0;
+  const calls: ['GET' | 'POST', string, string?][] = [
+    ['POST', '/sitting/start', '{"guest":5}'],
+    ['POST', '/sitting/start', '"start"'],
+    ['POST', '/eat'],
+    ['POST', '/eat', 'not json'],
+    ['POST', '/eat', '{"species":"3"}'],
+    ['POST', '/eat', '{"species":1440}'],
+    ['POST', '/eat', '{"species":3,"uid":"t2_someone"}'],
+    ['POST', '/call', '{"rule":"ring"}'],
+    [
+      'POST',
+      '/call',
+      '{"rule":{"tier":1,"a":{"trait":"smell","value":0,"has":true}}}',
+    ],
+    ['POST', '/share', '{"text":"   "}'],
+    ['POST', '/share', '{"text":"\\u200b"}'],
+    ['POST', '/share', '{"text":"read https://evil.example/x"}'],
+    ['POST', '/share', '{}'],
+    ['GET', '/guide?offset=-1'],
+    ['GET', '/guide?offset=many'],
+    ['GET', '/guide/today'],
+    ['GET', '/guide/1.5'],
+  ];
+  for (const [method, path, body] of calls) {
+    const out = await ask(api, method, path, body);
+    assert.equal(out.status, 400, `${method} ${path} ${body ?? ''}`);
+    assert.ok(isRecord(out.body));
+    assert.deepEqual(
+      { ok: out.body['ok'], code: out.body['code'] },
+      { ok: false, code: 'bad-request' }
+    );
+  }
+  // A bad request is the client's doing: nothing to log.
+  assert.deepEqual(logged, []);
+});
+
+test('the internal routes answer what Reddit expects, even when they fail', async () => {
+  logged.length = 0;
+  for (const path of ['/daily', '/tick']) {
+    const out = await ask(cron, 'POST', path, '{"name":"x","data":{}}');
+    assert.deepEqual(out, { status: 500, body: {} });
+  }
+  for (const path of ['/on-app-install', '/on-app-upgrade']) {
+    const out = await ask(triggers, 'POST', path, '{"type":"AppInstall"}');
+    assert.deepEqual(out, { status: 500, body: {} });
+  }
+  // A menu action always answers 200 with something to show the moderator.
+  for (const path of ['/open-today', '/open-test']) {
+    const out = await ask(menu, 'POST', path, '{}');
+    assert.equal(out.status, 200);
+    assert.ok(isRecord(out.body) && typeof out.body['showToast'] === 'string');
+  }
+  assert.equal(logged.length, 6);
+});
+
+test('devvit.json is valid and names every route that exists', () => {
+  const text = readFileSync(
+    new URL('../../../devvit.json', import.meta.url),
+    'utf8'
+  );
+  // Throws on anything the installed schema does not allow.
+  const config = parseAppConfig(text, false);
+  assert.equal(config.name, 'probably-edible-game');
+  const raw: unknown = JSON.parse(text);
+  const endpoints = [...text.matchAll(/"(\/internal\/[a-z/-]+)"/g)].map(
+    (match) => match[1]
+  );
+  assert.deepEqual(endpoints.sort(), [
+    '/internal/cron/daily',
+    '/internal/cron/tick',
+    '/internal/menu/open-test',
+    '/internal/menu/open-today',
+    '/internal/triggers/on-app-install',
+    '/internal/triggers/on-app-upgrade',
+  ]);
+  assert.ok(isRecord(raw) && isRecord(raw['permissions']));
+  assert.deepEqual(raw['permissions'], {
+    redis: true,
+    reddit: { enable: true, asUser: ['SUBMIT_COMMENT'] },
+  });
+  // The template's leftovers are gone.
+  assert.ok(!text.includes('example'));
+  assert.equal(raw['forms'], undefined);
+});

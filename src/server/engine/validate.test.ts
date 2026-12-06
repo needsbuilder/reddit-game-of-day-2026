@@ -5,6 +5,12 @@
 //
 // The checks are written against the spec, not against the generator: each
 // one recomputes what it needs from species ids and the shared rule grammar.
+//
+// Hands are dealt from the Log of the moment, so they are checked twice: at
+// the opening (50 players per flush) and at every Log state on the way to the
+// crack. Both times the standing theories, the dots and the promises are
+// worked out here the slow way, and the dealer's ignorance of the hidden rule
+// is tested by putting another standing theory in its place.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -20,10 +26,12 @@ import {
 import type { Rule, Tier } from '../../shared/rules.ts';
 import { SPECIES_COUNT, traitIndices } from '../../shared/species.ts';
 import { seedSearchOf } from './flush.ts';
-import { dealHandReport } from './hand.ts';
+import { RELAXATIONS, dealHandReport } from './hand.ts';
 import {
+  DRIP_UNTIL,
   FIRST_PLAYER_SEQ,
   MAX_SEEDS,
+  OLD_TIMER_DRIP_MAX,
   SEED_BAND,
   checkTasting,
   dealHand,
@@ -31,7 +39,9 @@ import {
   foldFlush,
   isTheory,
   judgeTasting,
+  nextOldTimerTasting,
   openFlush,
+  parseHand,
   parseOpenedFlush,
   sittingOf,
   theoryRules,
@@ -135,14 +145,114 @@ const expectedBarred = (ref: FlushRef): Rule[] => {
   );
 };
 
-// The theories that agree with every seed tasting, the slow way.
-const standingAfterSeeds = (ref: FlushRef): Rule[] => {
+const THEORIES: Record<Tier, Rule[]> = {
+  1: theoryRules(1),
+  2: theoryRules(2),
+  3: theoryRules(3),
+};
+
+// The theories that agree with every tasting so far (the seeds and `rows`),
+// the slow way. (The rows written below are all tastings: no calls.)
+const standingAfter = (ref: FlushRef, rows: readonly LogEntry[]): Rule[] => {
   const { tier, seeds, barred } = open(ref);
-  return theoryRules(tier).filter(
+  const tastings = [...seeds, ...rows].filter((e) => e.kind === 'eat');
+  return THEORIES[tier].filter(
     (theory) =>
       !barred.some((rule) => sameRule(rule, theory)) &&
-      seeds.every((s) => ruleKills(theory, s.species) === (s.fate === 'died'))
+      tastings.every(
+        (s) => ruleKills(theory, s.species) === (s.fate === 'died')
+      )
   );
+};
+const standingAfterSeeds = (ref: FlushRef): Rule[] => standingAfter(ref, []);
+
+// The dots on a tag: 1 + round(4 x H(p)), p the share of standing theories
+// that condemn the species.
+const dotsOf = (standing: readonly Rule[], id: number): number => {
+  const p = standing.filter((t) => ruleKills(t, id)).length / standing.length;
+  const h =
+    p <= 0 || p >= 1 ? 0 : -(p * Math.log2(p) + (1 - p) * Math.log2(1 - p));
+  return 1 + Math.round(4 * h);
+};
+
+// If `truth` is the rule, can some three bites from this hand, in some
+// order, leave it the only theory standing? Every order, stopping at death.
+const canFinish = (
+  standing: readonly Rule[],
+  truth: Rule,
+  hand: readonly number[]
+): boolean => {
+  const after = (order: readonly number[]): number => {
+    let left = [...standing];
+    for (const id of order) {
+      const died = ruleKills(truth, id);
+      left = left.filter((theory) => ruleKills(theory, id) === died);
+      if (died) break;
+    }
+    return left.length;
+  };
+  return hand.some((a) =>
+    hand.some((b) =>
+      hand.some((c) => a !== b && a !== c && b !== c && after([a, b, c]) === 1)
+    )
+  );
+};
+
+// Every promise a hand makes (hand.ts), checked against the hidden rule,
+// the standing theories and the species already in the Log.
+const checkHand = (
+  hand: readonly number[],
+  facts: { rule: Rule; standing: readonly Rule[]; eaten: readonly number[] },
+  where: string
+): void => {
+  assert.equal(hand.length, 5, where);
+  assert.equal(new Set(hand).size, 5, where);
+  for (const id of hand) {
+    assert.ok(Number.isInteger(id) && id >= 0 && id < SPECIES_COUNT, where);
+    assert.equal(facts.eaten.includes(id), false, `already eaten: ${where}`);
+  }
+  const deadly = hand.filter((id) => ruleKills(facts.rule, id)).length;
+  assert.ok(deadly >= 1, `no deadly: ${where}`);
+  assert.ok(5 - deadly >= 2, `fewer than two safe: ${where}`);
+  // And the same under every theory still standing, so that the hand says
+  // nothing about which of them is the rule.
+  for (const theory of facts.standing) {
+    const n = hand.filter((id) => ruleKills(theory, id)).length;
+    assert.ok(
+      n >= 1 && n <= 3,
+      `${n} deadly under "${describeRule(theory)}": ${where}`
+    );
+  }
+  // Never a dull plate while more than one theory stands.
+  if (facts.standing.length > 1) {
+    const rich = hand.filter((id) => dotsOf(facts.standing, id) >= 3).length;
+    assert.ok(rich >= 2, `${rich} mushrooms of 3 dots or more: ${where}`);
+  }
+  // Late in a flush the plate can finish the job, whichever of the standing
+  // theories is the rule (so the promise tells them apart no better than
+  // the Log does).
+  if (facts.standing.length >= 2 && facts.standing.length <= DRIP_UNTIL) {
+    for (const truth of facts.standing) {
+      assert.ok(
+        canFinish(facts.standing, truth, hand),
+        `no three bites single out "${describeRule(truth)}": ${where}`
+      );
+    }
+  }
+  assert.ok(
+    hand.some((id) =>
+      facts.eaten.some((other) => differingTraits(id, other) <= 3)
+    ),
+    `nothing shares three traits with the Log: ${where}`
+  );
+  for (let i = 0; i < hand.length; i++) {
+    for (let j = i + 1; j < hand.length; j++) {
+      assert.ok(
+        differingTraits(hand[i] ?? 0, hand[j] ?? 0) >= 2,
+        `two differ in one trait: ${where}`
+      );
+    }
+  }
 };
 
 // At least two seed tastings share a value this rule condemns, and every
@@ -222,6 +332,8 @@ test('seeds: 3 to 6 old-timer tastings, judged by the rule, a death and a surviv
     });
     assert.ok(fates(seeds).includes(true), `no seed death: ${label(ref)}`);
     assert.ok(fates(seeds).includes(false), `no seed survival: ${label(ref)}`);
+    // Two of the six are left alive to go on tasting.
+    assert.ok(dead.size <= OLD_TIMERS.length - 2, label(ref));
   }
 });
 
@@ -325,70 +437,39 @@ test('barred is exactly what the published pages exclude, never the hidden rule'
   assert.ok(some > 0);
 });
 
-test(`hands: ${UIDS} players per flush, every constraint`, () => {
+test(`hands at the opening: ${UIDS} players per flush, every promise`, () => {
   let hands = 0;
   for (const ref of refs) {
     const flush = open(ref);
-    const { rule, seeds } = flush;
-    const seedSpecies = seeds.map((s) => s.species);
-    const standing = standingAfterSeeds(ref);
+    const fold = foldFlush(flush, []);
+    const facts = {
+      rule: flush.rule,
+      standing: standingAfterSeeds(ref),
+      eaten: flush.seeds.map((s) => s.species),
+    };
     for (let u = 0; u < UIDS; u++) {
       const uid = `t2_player${u}`;
-      const deal = dealHandReport(flush, { ...ref, uid });
-      const hand = deal.hand;
+      const deal = dealHandReport(fold, { ...ref, uid });
       const where = `${label(ref)} ${uid}`;
-      // The last resort deals against the hidden rule alone, and such a hand
-      // gives the rule away a little. It must never have been needed.
-      assert.equal(deal.lastResort, false, where);
-      assert.equal(hand.length, 5, where);
-      assert.equal(new Set(hand).size, 5, where);
-      for (const id of hand) {
-        assert.ok(Number.isInteger(id) && id >= 0 && id < SPECIES_COUNT, where);
-        assert.equal(
-          seedSpecies.includes(id),
-          false,
-          `a seed species: ${where}`
-        );
-      }
-      const deadly = hand.filter((id) => ruleKills(rule, id)).length;
-      assert.ok(deadly >= 1, `no deadly: ${where}`);
-      assert.ok(5 - deadly >= 2, `fewer than two safe: ${where}`);
-      // And the same under every theory still standing, so that the hand
-      // says nothing about which of them is the rule.
-      for (const theory of standing) {
-        const n = hand.filter((id) => ruleKills(theory, id)).length;
-        assert.ok(
-          n >= 1 && n <= 3,
-          `${n} deadly under "${describeRule(theory)}": ${where}`
-        );
-      }
-      assert.ok(
-        hand.some((id) =>
-          seedSpecies.some((seed) => differingTraits(id, seed) <= 3)
-        ),
-        `nothing shares three traits with a seed: ${where}`
-      );
-      for (let i = 0; i < hand.length; i++) {
-        for (let j = i + 1; j < hand.length; j++) {
-          assert.ok(
-            differingTraits(hand[i] ?? 0, hand[j] ?? 0) >= 2,
-            `two differ in one trait: ${where}`
-          );
-        }
-      }
+      // At the opening the dealer never has to give anything up.
+      assert.equal(deal.relaxed, 0, where);
+      checkHand(deal.hand, facts, where);
       hands += 1;
     }
-    // A refresh never rerolls.
-    assert.deepEqual(
-      dealHand(flush, { ...ref, uid: 't2_player0' }),
-      dealHand(flush, { ...ref, uid: 't2_player0' })
-    );
+    // A refresh never rerolls, and the stored hand reads back whole.
+    const again = dealHand(foldFlush(flush, []), { ...ref, uid: 't2_player0' });
+    assert.deepEqual(again, dealHand(fold, { ...ref, uid: 't2_player0' }));
+    assert.deepEqual(parseHand(JSON.parse(JSON.stringify(again))), again);
   }
   assert.equal(hands, refs.length * UIDS);
 });
 
-test('every flush can be cracked from dealt hands, and cracks on the hidden rule', () => {
+test('every flush cracks from hands dealt along the way, each keeping every promise', () => {
+  const WATCHERS = 4;
+  const relaxed = RELAXATIONS.map(() => 0);
   let most = 0;
+  let hands = 0;
+  let nearTheEnd = 0;
   for (const ref of refs) {
     const flush = open(ref);
     const rows: LogEntry[] = [];
@@ -397,15 +478,38 @@ test('every flush can be cracked from dealt hands, and cracks on the hidden rule
     while (!fold.cracked) {
       players += 1;
       assert.ok(players <= 300, `not cracked by 300 players: ${label(ref)}`);
+      const facts = {
+        rule: flush.rule,
+        standing: standingAfter(ref, rows),
+        eaten: [...flush.seeds, ...rows].flatMap((e) =>
+          e.kind === 'eat' ? [e.species] : []
+        ),
+      };
+      assert.equal(fold.standing.count, facts.standing.length, label(ref));
+      if (facts.standing.length <= 4) nearTheEnd += 1;
+      // Everyone who sits down at this moment gets a hand that keeps every
+      // promise against the Log as it now stands.
       const uid = `t2_cracker${players}`;
-      // Each player eats the one mushroom in their hand that would pay most,
-      // if any still pays more than 1. They know nothing the Log does not say.
+      const seats = [uid];
+      for (let w = 0; w < WATCHERS; w++) seats.push(`t2_seat${players}_${w}`);
+      for (const seat of seats) {
+        const deal = dealHandReport(fold, { ...ref, uid: seat });
+        const where = `${label(ref)} ${seat} after ${rows.length} rows`;
+        relaxed[deal.relaxed] = (relaxed[deal.relaxed] ?? 0) + 1;
+        hands += 1;
+        // The last step would break the promise of 2 safe and 1 deadly.
+        assert.ok(deal.relaxed < RELAXATIONS.length - 1, where);
+        if (deal.relaxed === 0) checkHand(deal.hand, facts, where);
+      }
+      // Each player eats the one mushroom in their hand that pays most. They
+      // know nothing the Log does not say, and the plate is never dull.
       const standing = fold.standing;
-      const hand = dealHand(flush, { ...ref, uid });
+      const hand = dealHand(fold, { ...ref, uid });
       const best = hand
         .map((id) => ({ id, pay: eatPay(id, standing) }))
         .sort((a, b) => b.pay - a.pay)[0];
-      if (best === undefined || best.pay === 1) continue;
+      assert.ok(best !== undefined && best.pay >= 3, label(ref));
+      assert.equal(best.pay, dotsOf(facts.standing, best.id), label(ref));
       assert.equal(checkTasting(sittingOf(fold, uid), hand, best.id), 'ok');
       rows.push(
         judgeTasting({
@@ -433,4 +537,119 @@ test('every flush can be cracked from dealt hands, and cracks on the hidden rule
     );
   }
   assert.ok(most > 0);
+  assert.ok(nearTheEnd > refs.length / 2, 'hands were dealt late in a flush');
+  // How often the dealer gave way, by step. Measured: never.
+  assert.deepEqual(
+    relaxed.slice(1),
+    RELAXATIONS.slice(1).map(() => 0)
+  );
+  assert.equal(relaxed[0], hands);
+});
+
+test('the dealer sees only the public record: another hidden rule, the same hands', () => {
+  // Hands are built from the fold, and the fold from seeds, rows and barred.
+  // Put any other standing theory in the hidden rule's place and every hand
+  // must come out the same, at the opening and after a few bites. If it did
+  // not, pooled hands would tell the theories apart with nobody eating.
+  let swaps = 0;
+  for (const [i, ref] of refs.entries()) {
+    if (i % 3 !== 0) continue;
+    const flush = open(ref);
+    const rows: LogEntry[] = [];
+    for (let stage = 0; stage < 3; stage++) {
+      const fold = foldFlush(flush, rows);
+      if (fold.cracked) break;
+      const others = standingAfter(ref, rows).filter(
+        (theory) => !sameRule(theory, flush.rule)
+      );
+      assert.ok(others.length >= 1, label(ref));
+      for (const other of [others[0], others[others.length - 1]]) {
+        assert.ok(other !== undefined);
+        const forged = foldFlush({ ...flush, rule: other }, rows);
+        for (let u = 0; u < 4; u++) {
+          const key = { ...ref, uid: `t2_swap${stage}_${u}` };
+          assert.deepEqual(
+            dealHand(forged, key),
+            dealHand(fold, key),
+            `${label(ref)} with "${describeRule(other)}" hidden instead`
+          );
+        }
+        swaps += 1;
+      }
+      // One more bite, by whoever sits down next.
+      const uid = `t2_swapper${stage}`;
+      const [bite] = dealHand(fold, { ...ref, uid });
+      assert.ok(bite !== undefined);
+      rows.push(
+        judgeTasting({
+          rule: flush.rule,
+          before: fold,
+          seq: MAX_SEEDS + rows.length + 1,
+          who: { uid, name: uid },
+          species: bite,
+          ts: NOW,
+        })
+      );
+    }
+  }
+  assert.ok(swaps > refs.length / 2);
+});
+
+test('left alone, the old-timers bring every flush down to a few theories and never crack it', () => {
+  let reached = 0;
+  let most = 0;
+  for (const ref of refs) {
+    const flush = open(ref);
+    const rows: LogEntry[] = [];
+    for (let k = 1; k <= OLD_TIMER_DRIP_MAX; k++) {
+      const tasting = nextOldTimerTasting(flush, ref, k, rows, {
+        mayCrack: false,
+      });
+      if (tasting === null) continue;
+      assert.equal(tasting.who.oldTimer, true, label(ref));
+      rows.push(
+        judgeTasting({
+          rule: flush.rule,
+          before: foldFlush(flush, rows),
+          seq: MAX_SEEDS + rows.length + 1,
+          who: tasting.who,
+          species: tasting.species,
+          ts: NOW,
+        })
+      );
+      const fold = foldFlush(flush, rows);
+      assert.equal(fold.cracked, false, label(ref));
+      assert.equal(fold.contradicted, false, label(ref));
+      assert.ok(
+        fold.steps.every((step) => !step.voided),
+        label(ref)
+      );
+    }
+    const end = foldFlush(flush, rows);
+    assert.ok(end.standing.count >= 2, label(ref));
+    if (end.standing.count <= DRIP_UNTIL) reached += 1;
+    else {
+      // The only other way for a drip to end: nobody left to eat.
+      assert.ok(
+        OLD_TIMERS.every((o) => end.sittings.get(o.uid)?.dead === true),
+        `${end.standing.count} standing and somebody alive: ${label(ref)}`
+      );
+    }
+    most = Math.max(most, rows.length);
+    // And the visitor who comes next finds a plate worth sitting down to.
+    const hand = dealHand(end, { ...ref, uid: 't2_visitor' });
+    checkHand(
+      hand,
+      {
+        rule: flush.rule,
+        standing: standingAfter(ref, rows),
+        eaten: [...flush.seeds, ...rows].flatMap((e) =>
+          e.kind === 'eat' ? [e.species] : []
+        ),
+      },
+      `${label(ref)} after the drip`
+    );
+  }
+  assert.ok(reached >= 0.97 * refs.length, `${reached} of ${refs.length}`);
+  assert.ok(most < OLD_TIMER_DRIP_MAX, `a drip of ${most} tastings`);
 });

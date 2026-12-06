@@ -1,18 +1,510 @@
-export type InitResponse = {
-  type: 'init';
-  postId: string;
-  count: number;
-  username: string;
+// The whole contract between the client and the server: what each /api route
+// takes and what it answers. Client-safe by construction: nothing here can
+// carry the hidden rule of an open flush.
+//
+// Every route answers either { ok: true, state, ... } or an ApiError. `state`
+// is always the complete PatchState, so the client replaces what it has and
+// never merges.
+//
+//   GET  /api/patch                   PatchResponse
+//   POST /api/sitting/start {guest?}  PatchResponse
+//   POST /api/eat   {species, guest?} EatResponse
+//   POST /api/call  {rule}            CallResponse
+//   POST /api/share {text}            ShareResponse
+//   GET  /api/lifelist                LifeListResponse
+//   GET  /api/guide?offset=0          GuideResponse
+//   GET  /api/guide/:day              DayGuideResponse
+//
+// Guests (logged-out visitors) keep their own sitting: the server hands back
+// a short token in state.guest, and the client sends it with every request
+// (GUEST_PARAM in the query of a GET, `guest` in the body of a POST).
+
+import type { Fate, Who } from './log.ts';
+import { MAX_BITES, MAX_PAY } from './log.ts';
+import { hasExactlyKeys, isRecord, parseRule } from './rules.ts';
+import type { Rule, Tier } from './rules.ts';
+import { SPECIES_COUNT } from './species.ts';
+
+// --- the state ----------------------------------------------------------------
+
+export type Viewer =
+  | { kind: 'player'; uid: string; name: string; avatar: string | null }
+  | { kind: 'guest' };
+
+/** A wrong call's guess, published struck through. */
+export type StruckRule = { rule: Rule; sentence: string };
+
+/** One line of The Log, with what it did. Voided entries are never sent. */
+export type LogLine =
+  | {
+      seq: number;
+      kind: 'eat';
+      who: Who;
+      species: number;
+      fate: Fate;
+      /** Dots banked (0 for the dead). */
+      pay: number;
+      /** Theories this tasting ruled out. */
+      eliminated: number;
+      standingBefore: number;
+      ts: number;
+    }
+  | {
+      seq: number;
+      kind: 'call';
+      who: Who;
+      correct: boolean;
+      /** What a correct call paid, else 0. */
+      pay: number;
+      /** 1 for a wrong call (the theory it struck), else 0. */
+      eliminated: number;
+      /** "called it with 9 theories still standing". */
+      standingBefore: number;
+      /** The guess, when it was wrong. A correct call never shows its rule. */
+      struck: StruckRule | null;
+      ts: number;
+    };
+
+/**
+ * A flush's honours. `who` is null on an old page once the names have
+ * expired (30 days): the deed is kept, the forager is not.
+ */
+export type Honours = {
+  canary: { who: Who | null; species: number; eliminated: number } | null;
+  calledIt: { who: Who | null; standing: number } | null;
 };
 
-export type IncrementResponse = {
-  type: 'increment';
-  postId: string;
-  count: number;
+/** The flush that is open now. */
+export type FlushState = {
+  flush: number;
+  tier: Tier;
+  /** "Today's rule concerns one trait." */
+  announcement: string;
+  openedAt: number;
+  /** What the old-timers ate before anyone arrived. */
+  seeds: LogLine[];
+  /** Everything since, in order. */
+  log: LogLine[];
+  /** Theories still standing. */
+  standing: number;
+  tastings: number;
+  fed: number;
+  dead: number;
+  honours: Honours;
 };
 
-export type DecrementResponse = {
-  type: 'decrement';
-  postId: string;
-  count: number;
+/** A cracked flush's page of the field guide. */
+export type Page = {
+  day: number;
+  flush: number;
+  tier: Tier;
+  rule: Rule;
+  sentence: string;
+  /** Tastings and deaths it took to crack. */
+  tastings: number;
+  dead: number;
+  fed: number;
+  closedAt: number;
+  honours: Honours;
 };
+
+export type Bite = { species: number; fate: Fate; pay: number };
+
+/** The viewer's sitting: one hand, up to three bites, at most one call. */
+export type SittingState = {
+  /** The flush it belongs to, which may no longer be the open one. */
+  flush: number;
+  tier: Tier;
+  hand: number[];
+  /** Ink dots for each mushroom of the hand, as the Log stands now. */
+  dots: number[];
+  bites: Bite[];
+  bitesLeft: number;
+  dead: boolean;
+  called: boolean;
+  /** null until a call is made. */
+  callCorrect: boolean | null;
+  banked: number;
+  callPay: number;
+  /** What a wrong call took out of the bank. */
+  lost: number;
+  /** The day's score: banked + callPay. */
+  points: number;
+  /** "The patch was cracked while you were chewing." No call is possible. */
+  flushCracked: boolean;
+  canCall: boolean;
+  /** Has replied under the pinned comment today. */
+  shared: boolean;
+};
+
+export type StreakState = {
+  /** Consecutive days foraged, up to today or yesterday. Dying keeps it. */
+  streak: number;
+  lastDay: number | null;
+  /** null for a forager who has never died. */
+  daysSinceDeath: number | null;
+  deaths: number;
+  /** Lifetime points. */
+  points: number;
+};
+
+export type OldTimerCount = { uid: string; name: string; deaths: number };
+
+export type BoardRow = { uid: string; name: string; points: number };
+
+export type PatchState = {
+  now: number;
+  viewer: Viewer;
+  today: {
+    day: number;
+    /** "Patch No. 14". */
+    no: number;
+    date: string;
+    weekday: string;
+    baseTier: Tier;
+    /** Flushes cracked today. */
+    cracked: number;
+    tastings: number;
+    fed: number;
+    dead: number;
+    /** Today's post, once it exists. */
+    postUrl: string | null;
+  };
+  /** The post being looked at: any post is a door to today's patch. */
+  post: { day: number | null; isToday: boolean };
+  flush: FlushState;
+  /** Today's cracked flushes, oldest first. */
+  pages: Page[];
+  sitting: SittingState | null;
+  /** For guests: the token to send back with the next request. */
+  guest: string | null;
+  /** null for guests. */
+  streak: StreakState | null;
+  oldTimers: OldTimerCount[];
+  /** Avatar URLs by uid, for the foragers shown in this state. */
+  faces: Record<string, string>;
+  /** Today's top scores. */
+  board: BoardRow[];
+};
+
+// --- responses ----------------------------------------------------------------
+
+/**
+ * 'busy' and 'unavailable' are worth a retry (another request of the same
+ * player is in flight; the store is having a moment). 'bad-request' is not.
+ */
+export type ErrorCode = 'bad-request' | 'busy' | 'unavailable';
+
+export type ApiError = { ok: false; code: ErrorCode; message: string };
+
+export type PatchResponse = { ok: true; state: PatchState } | ApiError;
+
+export type EatOutcome =
+  | {
+      verdict: 'ok';
+      species: number;
+      fate: Fate;
+      pay: number;
+      eliminated: number;
+      /** This bite left one theory standing. */
+      cracked: boolean;
+    }
+  | {
+      verdict:
+        | 'no-sitting'
+        | 'not-in-hand'
+        | 'dead'
+        | 'called'
+        | 'already-eaten'
+        | 'full';
+    };
+
+export type EatResponse =
+  { ok: true; state: PatchState; eat: EatOutcome } | ApiError;
+
+/**
+ * 'not-a-theory' and 'ruled-out' refuse the guess and cost nothing: the call
+ * is still there to make. `by` is the Log line that contradicts the guess
+ * ("Hester ate one and lived"), or null when an earlier page of the field
+ * guide already excludes it.
+ */
+export type CallOutcome =
+  | {
+      verdict: 'ok';
+      correct: boolean;
+      pay: number;
+      /** What a wrong call cost: half the bank, rounded up. */
+      lost: number;
+      standingBefore: number;
+    }
+  | {
+      verdict:
+        | 'login-required'
+        | 'no-sitting'
+        | 'cracked'
+        | 'already-called'
+        | 'not-a-theory';
+    }
+  | { verdict: 'ruled-out'; by: LogLine | null };
+
+export type CallResponse =
+  { ok: true; state: PatchState; call: CallOutcome } | ApiError;
+
+/**
+ * 'refused': Reddit would not take the reply (no consent to post as the
+ * player, a locked or removed thread, a banned account). Nothing was posted;
+ * trying again later is allowed and may well get the same answer, so the
+ * client should say so and not loop. 'in-flight': a reply of theirs is being
+ * posted right now. 'already-shared' also covers a reply that was started
+ * and never confirmed: one reply a day at most, never two.
+ */
+export type ShareOutcome = {
+  verdict:
+    | 'ok'
+    | 'already-shared'
+    | 'in-flight'
+    | 'refused'
+    | 'login-required'
+    | 'nothing-to-share'
+    | 'no-thread';
+};
+
+export type ShareResponse =
+  { ok: true; state: PatchState; share: ShareOutcome } | ApiError;
+
+export type LifeListRow = {
+  species: number;
+  /** The last day it was eaten, and how that went. */
+  day: number;
+  date: string;
+  fate: Fate;
+};
+
+export type LifeListResponse =
+  { ok: true; state: PatchState; lifelist: LifeListRow[] } | ApiError;
+
+/** One line of the subreddit's Field Guide: one cracked flush. */
+export type GuideLine = {
+  day: number;
+  flush: number;
+  date: string;
+  tier: Tier;
+  rule: Rule;
+  sentence: string;
+  tastings: number;
+  dead: number;
+};
+
+export type GuideResponse =
+  | {
+      ok: true;
+      state: PatchState;
+      /** Newest first. */
+      lines: GuideLine[];
+      /** The offset of the next page, or null at the end. */
+      next: number | null;
+    }
+  | ApiError;
+
+/** A past day's flush that nobody cracked: its rule, told afterwards. */
+export type Unsolved = {
+  flush: number;
+  tier: Tier;
+  rule: Rule;
+  sentence: string;
+};
+
+/** One day of the Field Guide, for an old post's historical view. */
+export type DayGuide = {
+  day: number;
+  date: string;
+  pages: Page[];
+  /** Only for days that are over. */
+  unsolved: Unsolved | null;
+};
+
+export type DayGuideResponse =
+  { ok: true; state: PatchState; guide: DayGuide } | ApiError;
+
+// --- the post's own data ---------------------------------------------------------
+
+/** What a daily post carries in its postData: enough for the feed card. */
+export type PostCard = {
+  day: number;
+  no: number;
+  date: string;
+  tier: Tier;
+  /** Three species for the card. */
+  plate: number[];
+};
+
+const isWhole = (x: unknown): x is number =>
+  typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+
+const isSpeciesId = (x: unknown): x is number =>
+  isWhole(x) && x < SPECIES_COUNT;
+
+const isTier = (x: unknown): x is Tier => x === 1 || x === 2 || x === 3;
+
+/** The postData of one of our posts, or null for anything else. */
+export const parsePostCard = (x: unknown): PostCard | null => {
+  if (!isRecord(x)) return null;
+  const { day, no, date, tier, plate } = x;
+  if (!isWhole(day) || day < 1 || !isWhole(no)) return null;
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return null;
+  }
+  if (!isTier(tier) || !Array.isArray(plate)) return null;
+  const ids: number[] = [];
+  for (const id of plate) {
+    if (!isSpeciesId(id)) return null;
+    ids.push(id);
+  }
+  return { day, no, date, tier, plate: ids };
+};
+
+// --- guests -----------------------------------------------------------------------
+
+/** The query parameter that carries a guest's token on a GET. */
+export const GUEST_PARAM = 'guest';
+
+/** One guest bite: the species and the dots its tag showed at the time. */
+export type GuestBite = { species: number; pay: number };
+
+/**
+ * A guest's sitting, as the client carries it. The server trusts none of it:
+ * it replays the bites against the shared guest hand and works the fates out
+ * again. Only `pay` is taken on the client's word, and only the guest sees it.
+ */
+export type GuestSitting = { day: number; flush: number; bites: GuestBite[] };
+
+/** "14.1.107-3_551-0": day, flush, then species-pay pairs. */
+export const encodeGuest = (guest: GuestSitting): string =>
+  [
+    guest.day,
+    guest.flush,
+    guest.bites.map((bite) => `${bite.species}-${bite.pay}`).join('_'),
+  ].join('.');
+
+const MAX_GUEST_TOKEN = 64;
+
+/** A guest token back into a sitting, or null if it is not one. */
+export const parseGuest = (text: unknown): GuestSitting | null => {
+  if (typeof text !== 'string' || text.length > MAX_GUEST_TOKEN) return null;
+  const match =
+    /^(\d{1,6})\.(\d{1,4})\.((?:\d{1,4}-\d(?:_\d{1,4}-\d)*)?)$/.exec(text);
+  if (match === null) return null;
+  const day = Number(match[1]);
+  const flush = Number(match[2]);
+  if (day < 1 || flush < 1) return null;
+  const bites: GuestBite[] = [];
+  const list = match[3] ?? '';
+  for (const part of list === '' ? [] : list.split('_')) {
+    const [species, pay] = part.split('-').map(Number);
+    if (!isSpeciesId(species) || !isWhole(pay) || pay > MAX_PAY) return null;
+    if (bites.some((bite) => bite.species === species)) return null;
+    bites.push({ species, pay });
+  }
+  if (bites.length > MAX_BITES) return null;
+  return { day, flush, bites };
+};
+
+// --- request bodies ------------------------------------------------------------------
+
+// A missing token and a null one mean the same: no guest sitting yet.
+const guestField = (x: Record<string, unknown>): string | null | undefined => {
+  const guest = x['guest'];
+  if (guest === undefined || guest === null) return null;
+  return typeof guest === 'string' && guest.length <= MAX_GUEST_TOKEN
+    ? guest
+    : undefined;
+};
+
+const onlyKeys = (
+  x: Record<string, unknown>,
+  required: readonly string[]
+): boolean =>
+  hasExactlyKeys(x, required) || hasExactlyKeys(x, [...required, 'guest']);
+
+export type StartRequest = { guest: string | null };
+
+/** The body of POST /api/sitting/start. An empty body is a fine one. */
+export const parseStartRequest = (x: unknown): StartRequest | null => {
+  if (x === undefined || x === null) return { guest: null };
+  if (!isRecord(x) || !onlyKeys(x, [])) return null;
+  const guest = guestField(x);
+  return guest === undefined ? null : { guest };
+};
+
+export type EatRequest = { species: number; guest: string | null };
+
+/** The body of POST /api/eat. */
+export const parseEatRequest = (x: unknown): EatRequest | null => {
+  if (!isRecord(x) || !onlyKeys(x, ['species'])) return null;
+  const { species } = x;
+  const guest = guestField(x);
+  if (!isSpeciesId(species) || guest === undefined) return null;
+  return { species, guest };
+};
+
+export type CallRequest = { rule: Rule };
+
+/** The body of POST /api/call. Guests cannot call, so no token. */
+export const parseCallRequest = (x: unknown): CallRequest | null => {
+  if (!isRecord(x) || !hasExactlyKeys(x, ['rule'])) return null;
+  const rule = parseRule(x['rule']);
+  return rule === null ? null : { rule };
+};
+
+/** The longest sentence a player may add to a shared result. */
+export const MAX_SHARE_LENGTH = 280;
+
+/**
+ * A player's sentence made plain: invisible and control characters out, every
+ * run of white space (line breaks too) down to one space. What is left is one
+ * line.
+ */
+export const tidyShareText = (text: string): string =>
+  text
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+
+/** Why a tidied sentence cannot be shared. */
+export type ShareTextProblem = 'empty' | 'too-long' | 'link';
+
+const LINK =
+  /[a-z][a-z0-9+.-]*:\/\/|www\.|[a-z0-9-]\.(?:com|net|org|io|gg|ly|app|dev|xyz|link|info)(?![a-z0-9])/i;
+
+/**
+ * What is wrong with a tidied sentence, or null. It must say something (a
+ * letter or a digit), fit, and carry no link. The client can ask this before
+ * it sends; the server asks it again.
+ */
+export const shareTextProblem = (tidy: string): ShareTextProblem | null => {
+  if (!/[\p{L}\p{N}]/u.test(tidy)) return 'empty';
+  if (tidy.length > MAX_SHARE_LENGTH) return 'too-long';
+  if (LINK.test(tidy)) return 'link';
+  return null;
+};
+
+export type ShareRequest = { text: string };
+
+/**
+ * The body of POST /api/share. The player's own sentence is required: a
+ * result with nothing of theirs attached is not posted. The text comes back
+ * tidied (tidyShareText) and is refused if shareTextProblem finds fault.
+ */
+export const parseShareRequest = (x: unknown): ShareRequest | null => {
+  if (!isRecord(x) || !hasExactlyKeys(x, ['text'])) return null;
+  const { text } = x;
+  // Far more than a sentence: not worth tidying.
+  if (typeof text !== 'string' || text.length > 8 * MAX_SHARE_LENGTH) {
+    return null;
+  }
+  const own = tidyShareText(text);
+  return shareTextProblem(own) === null ? { text: own } : null;
+};
+
+/** How many lines of the Field Guide one request returns. */
+export const GUIDE_PAGE = 20;

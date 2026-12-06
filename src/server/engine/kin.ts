@@ -10,10 +10,23 @@ import {
 
 const SIZES: readonly number[] = TRAITS.map((t) => t.values.length);
 
+// Every species' trait indices, worked out once: resemblance is asked many
+// thousands of times per deal.
+const ROWS: readonly (readonly number[])[] = Array.from(
+  { length: SPECIES_COUNT },
+  (_, id) => traitIndices(id)
+);
+
+const rowOf = (id: number): readonly number[] => {
+  const row = ROWS[id];
+  if (row === undefined) throw new RangeError(`species id out of range: ${id}`);
+  return row;
+};
+
 /** How many of the six trait values two species have in common. */
 export const sharedTraits = (a: number, b: number): number => {
-  const x = traitIndices(a);
-  const y = traitIndices(b);
+  const x = rowOf(a);
+  const y = rowOf(b);
   let shared = 0;
   for (let slot = 0; slot < SIZES.length; slot++) {
     if (x[slot] === y[slot]) shared += 1;

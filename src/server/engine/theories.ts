@@ -4,59 +4,52 @@
 // A theory is a rule plus its kill set over all 1,440 species. A tier's set is
 // built by enumerating every rule of that form, keeping those whose kill rate
 // is inside the tier's band, and merging rules with identical kill sets (the
-// two-valued ring trait makes "has a ring" and "lacks no-ring" the same rule).
+// two-valued ring trait makes "has a ring" and "is not bare" the same rule).
 //
 // Bands and counts (kill rate, inclusive; pinned by theories.test.ts):
 //
-//   tier 1 (one trait)          20 to 55%  ->  21 theories, all "has"
-//   tier 2 (two traits, both)   20 to 40%  -> 174 theories, all "has X and lacks Y"
-//   tier 3 (two traits, either) 20 to 55%  -> 134 theories, all "has X or has Y"
+//   tier 1 (one trait)          20 to 55%  ->  21 theories, all "X"
+//   tier 2 (two traits, both)   16 to 40%  -> 266 theories: 254 "X and not Y",
+//                                             12 "X and Y" built on the ring
+//   tier 3 (two traits, either) 20 to 55%  -> 134 theories, all "X or Y"
+//
+// ("X" is a trait value asserted, "not Y" one denied. In sentences: "is slate
+// and has no ring", "has a ring and has pores".)
 //
 // Candidate bands, with tier 2 split by sentence shape:
 //
-//   band          tier 2  has/has  has/lacks  lacks/lacks   tier 3
-//   20 to 55%       261      0       174          87         134   (the spec band)
-//   20 to 40%       174      0       174           0          40   <- tier 2
-//   16 to 40%       266     12       254           0          40
-//   12.5 to 40%     352     28       324           0          40
-//   16 to 55%       353     12       254          87         134
-//   12.5 to 55%     439     28       324          87         134
-//   10 to 55%       458     47       324          87         134
-//   20 to 50%       231      0       174          57         134
-//   20 to 56%       261      0       174          87         143
-//   20 to 60%       317      0       174         143         153
+//   band          tier 2  X and Y  X and not Y  not X and not Y   tier 3
+//   20 to 55%       261      0        174             87           134   (the spec band)
+//   20 to 40%       174      0        174              0            40
+//   16 to 40%       266     12        254              0            40   <- tier 2
+//   12.5 to 40%     352     28        324              0            40
+//   16 to 55%       353     12        254             87           134
+//   12.5 to 55%     439     28        324             87           134
+//   10 to 55%       458     47        324             87           134
+//   20 to 50%       231      0        174             57           134
+//   20 to 56%       261      0        174             87           143
+//   20 to 60%       317      0        174            143           153
 //
-// Tier 1 and tier 3 keep the spec band: 21 and 134, every rule a plain "has".
-// (Tier 3 would gain the nine "stem or underside" rules at 55.6% with a 56%
-// ceiling; they are left out to keep to the written band.)
+// Tier 1 and tier 3 keep the spec band: 21 and 134, every rule a plain
+// assertion. (Tier 3 would gain the nine "stem or underside" rules at 55.6%
+// with a 56% ceiling; they are left out to keep to the written band.)
 //
-// Tier 2 is the hard choice. Two plain "has" literals kill 5 to 16.7% of
-// species, so the most intuitive rules ("has a ring and has stripes", 12.5%)
-// are below any floor near the spec's. Lowering the floor to let some in also
-// lets in many more has/lacks rules than has/has ones: 16% buys 12 has/has
-// sentences (all built on the ring) for 80 more has/lacks, and 12.5% buys 28
-// for 150, at kill rates where a hidden rule spares seven mushrooms in eight.
-// The floor therefore stays at 20%.
+// Tier 2. Two asserted values kill 5 to 16.7% of species, so the most
+// intuitive rules ("has a ring and is striped", 12.5%) are below the spec's
+// floor of 20%. The floor is 16%: that lets in the twelve "X and Y" rules
+// built on the ring ("has a ring and has pores", 16.7%), and with them 80
+// more "X and not Y" rules that kill between 16 and 20%. Going lower (12.5%)
+// would buy 16 more "X and Y" sentences for 70 more of the other kind, at
+// kill rates where a hidden rule spares seven mushrooms in eight.
 //
-// The ceiling is lowered instead, from 55% to 40%. Between 40 and 55% tier 2
-// holds only the 87 lacks/lacks rules ("lacks a slate cap and lacks a slender
+// The ceiling is 40%, not the spec's 55%. Between 40 and 55% tier 2 holds
+// only the 87 "not X and not Y" rules ("is not slate and has no slender
 // stem": everything is deadly except two pardons), the least natural sentence
-// in the game and a third of the spec-band set. Without them every tier 2
-// rule reads "has X and lacks Y": one trait condemns, one pardons.
+// in the game. With them in the set, seeds that give nothing away to a reader
+// of this source (flush.ts) cannot always be found: 14 of 200 seed searches
+// fell back at 20 to 55%, none at 20 to 40% or 16 to 40%.
 //
-// The choice was re-measured after the review round (tools/sim/balance.ts,
-// 200 flushes per band, the "people" crowd):
-//
-//   tier 2 band   bites that die   Log entries at crack   seed search fell back
-//   20 to 40%        35.3%            13 / 20 / 29              0 of 200
-//   20 to 55%        33.5%            14 / 19 / 33             14 of 200
-//   16 to 40%        36.8%            13 / 19 / 28              0 of 200
-//
-// Deaths and crack speed do not depend on the band. The spec band does break
-// something: with the lacks/lacks rules in the set, seeds that give nothing
-// away to a reader of this source (flush.ts) cannot always be found. 16 to
-// 40% is the workable alternative if some has/has rules are wanted back; it
-// is this one constant.
+// Balance at the chosen bands: tools/sim/balance.ts.
 
 import { SPECIES_COUNT, TRAITS, traitIndices } from '../../shared/species.ts';
 import { copyRule, traitSlot } from '../../shared/rules.ts';
@@ -68,7 +61,7 @@ export type Band = { min: number; max: number };
 
 export const KILL_BAND: Record<Tier, Band> = {
   1: { min: 20, max: 55 },
-  2: { min: 20, max: 40 },
+  2: { min: 16, max: 40 },
   3: { min: 20, max: 55 },
 };
 
@@ -96,7 +89,7 @@ const SPECIES_WORDS = wordsFor(SPECIES_COUNT);
 
 // --- literals ---------------------------------------------------------------
 
-// Every literal, "has" before "lacks", in TRAITS order.
+// Every literal, asserted before denied, in TRAITS order.
 const ALL_LITERALS: readonly Literal[] = TRAITS.flatMap((t) => {
   const size: number = t.values.length;
   const literals: Literal[] = [];
@@ -162,7 +155,7 @@ export const sameKillSet = (a: Rule, b: Rule): boolean =>
 const negations = (rule: Rule): number =>
   (rule.a.has ? 0 : 1) + (rule.tier === 1 || rule.b.has ? 0 : 1);
 
-// Every rule of a tier, each pair once, the "has" literal spoken first.
+// Every rule of a tier, each pair once, an asserted literal spoken first.
 const everyRule = (tier: Tier): Rule[] => {
   if (tier === 1) return ALL_LITERALS.map((a): Rule => ({ tier, a }));
   const rules: Rule[] = [];
@@ -180,7 +173,7 @@ const everyRule = (tier: Tier): Rule[] => {
 /**
  * Enumerate a tier's theories for a given band: kill rate inside the band,
  * one representative per kill set. The representative is the most naturally
- * phrased rule: fewest "lacks", then first in TRAITS order.
+ * phrased rule: fewest denials, then first in TRAITS order.
  */
 export const enumerateTheories = (tier: Tier, band: Band): Theory[] => {
   const best = new Map<string, Theory>();

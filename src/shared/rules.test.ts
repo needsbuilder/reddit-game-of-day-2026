@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  callChips,
   chipLabel,
   copyRule,
-  describeLiteral,
   describeRule,
   parseRule,
+  ruleJoiner,
   ruleKills,
   ruleLiterals,
   ruleTraits,
   tierAnnouncement,
+  traitChips,
   traitSize,
   traitSlot,
   traitValueLabel,
 } from './rules.ts';
-import type { Rule } from './rules.ts';
+import type { Literal, Rule } from './rules.ts';
 import {
   SPECIES_COUNT,
   TRAITS,
@@ -160,66 +162,112 @@ test('copyRule gives a fresh, writable copy', () => {
   }
 });
 
-test('describeRule builds the sentence from chips', () => {
-  assert.equal(describeRule(hasRing), 'Deadly if it has a ring');
+test('describeRule reads as a sentence, one predicate per trait', () => {
+  assert.equal(describeRule(hasRing), 'Deadly if it has a ring.');
   assert.equal(
     describeRule(ringNoStripes),
-    'Deadly if it has a ring and lacks stripes'
+    'Deadly if it has a ring and is not striped.'
   );
   assert.equal(
     describeRule(funnelOrSpots),
-    'Deadly if it has a funnel cap or has spots'
+    'Deadly if it has a funnel cap or is spotted.'
   );
+  assert.equal(
+    describeRule({
+      tier: 2,
+      a: { trait: 'colour', value: 3, has: true },
+      b: { trait: 'ring', value: 0, has: false },
+    }),
+    'Deadly if it is slate and has no ring.'
+  );
+  assert.equal(ruleJoiner(2), 'and');
+  assert.equal(ruleJoiner(3), 'or');
 });
 
-test('the absence values are never phrased as things to have', () => {
-  assert.equal(
-    describeLiteral({ trait: 'marks', value: 0, has: true }),
-    'has no markings'
-  );
-  assert.equal(
-    describeLiteral({ trait: 'marks', value: 0, has: false }),
-    'has markings'
-  );
-  assert.equal(
-    describeLiteral({ trait: 'ring', value: 1, has: true }),
-    'has no ring'
-  );
-  assert.equal(
-    describeLiteral({ trait: 'ring', value: 1, has: false }),
-    'has a ring'
-  );
-  assert.equal(
-    describeLiteral({ trait: 'ring', value: 0, has: false }),
-    'lacks a ring'
-  );
-  assert.equal(
-    describeLiteral({ trait: 'colour', value: 1, has: true }),
-    'has an ochre cap'
-  );
-  assert.equal(
-    describeLiteral({ trait: 'under', value: 2, has: false }),
-    'lacks pores'
-  );
+test('each trait has its own way of saying yes and no', () => {
+  const said = (trait: Literal['trait'], value: number): [string, string] => [
+    chipLabel({ trait, value, has: true }),
+    chipLabel({ trait, value, has: false }),
+  ];
+  assert.deepEqual(said('cap', 3), ['has a funnel cap', 'has no funnel cap']);
+  assert.deepEqual(said('colour', 3), ['is slate', 'is not slate']);
+  assert.deepEqual(said('colour', 1), ['is ochre', 'is not ochre']);
+  assert.deepEqual(said('marks', 1), ['is spotted', 'is not spotted']);
+  assert.deepEqual(said('marks', 0), ['is plain', 'is not plain']);
+  assert.deepEqual(said('stem', 2), [
+    'has a crooked stem',
+    'has no crooked stem',
+  ]);
+  assert.deepEqual(said('under', 2), ['has pores', 'has no pores']);
+  assert.deepEqual(said('under', 1), ['has dark gills', 'has no dark gills']);
+  // The ring has two values, so each chip can be reached two ways.
+  assert.deepEqual(said('ring', 0), ['has a ring', 'has no ring']);
+  assert.deepEqual(said('ring', 1), ['has no ring', 'has a ring']);
 });
 
-test('every literal of every trait has a phrase and a statistics label', () => {
+test('every literal of every trait has a chip label and a statistics label', () => {
   const phrases = new Set<string>();
   for (const t of TRAITS) {
     for (let value = 0; value < t.values.length; value++) {
-      assert.ok(chipLabel(t.key, value).length > 0);
       assert.ok(traitValueLabel(t.key, value).length > 0);
       for (const has of [true, false]) {
-        const phrase = describeLiteral({ trait: t.key, value, has });
-        assert.match(phrase, /^(has|lacks) \S/);
-        assert.doesNotMatch(phrase, /plain|bare|lacks no/);
+        const phrase = chipLabel({ trait: t.key, value, has });
+        assert.match(phrase, /^(has|is) \S/);
+        assert.doesNotMatch(phrase, /lacks|bare|ringed|no no|not not/);
         phrases.add(phrase);
       }
     }
   }
-  // 42 literals; "has a ring" is both "has ringed" and "lacks bare".
-  assert.equal(phrases.size, 41);
-  assert.throws(() => chipLabel('ring', 2), RangeError);
+  // 42 literals; the ring's four say only "has a ring" and "has no ring".
+  assert.equal(phrases.size, 40);
+  assert.throws(
+    () => chipLabel({ trait: 'ring', value: 2, has: true }),
+    RangeError
+  );
+  assert.throws(() => traitValueLabel('ring', 2), RangeError);
+});
+
+test('the Call it builder gets one chip per thing that can be said', () => {
+  const chips = callChips();
+  assert.equal(chips.length, 40);
+  assert.equal(new Set(chips.map((chip) => chip.label)).size, 40);
+  for (const chip of chips) {
+    assert.equal(chip.label, chipLabel(chip.literal));
+    // Each chip is a literal parseRule accepts.
+    assert.deepEqual(parseRule({ tier: 1, a: chip.literal }), {
+      tier: 1,
+      a: chip.literal,
+    });
+  }
+  // In TRAITS order, each value's "yes" chip then its "no" chip.
+  assert.deepEqual(
+    chips.slice(0, 4).map((chip) => chip.label),
+    [
+      'has a button cap',
+      'has no button cap',
+      'has a dome cap',
+      'has no dome cap',
+    ]
+  );
+  assert.deepEqual(traitChips('ring'), [
+    { literal: { trait: 'ring', value: 0, has: true }, label: 'has a ring' },
+    { literal: { trait: 'ring', value: 1, has: true }, label: 'has no ring' },
+  ]);
+  assert.deepEqual(
+    traitChips('colour').map((chip) => chip.label),
+    [
+      'is bone',
+      'is not bone',
+      'is ochre',
+      'is not ochre',
+      'is madder red',
+      'is not madder red',
+      'is slate',
+      'is not slate',
+    ]
+  );
+  // Fresh objects each time: a caller may keep or change them.
+  assert.notEqual(callChips()[0]?.literal, callChips()[0]?.literal);
 });
 
 test('tierAnnouncement names the form of the day', () => {

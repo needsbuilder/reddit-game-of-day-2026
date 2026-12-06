@@ -1,12 +1,12 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
-  "name": "probably-edible",
+  "name": "probably-edible-game",
   "post": {
     "dir": "dist/client",
     "entrypoints": {
       "default": {
-        "inline": true,
-        "entry": "splash.html"
+        "entry": "splash.html",
+        "height": "tall"
       },
       "game": {
         "entry": "game.html"
@@ -17,29 +17,46 @@
     "dir": "dist/server",
     "entry": "index.cjs"
   },
+  "permissions": {
+    "redis": true,
+    "reddit": {
+      "enable": true,
+      "asUser": ["SUBMIT_COMMENT"]
+    }
+  },
   "menu": {
     "items": [
       {
-        "label": "Create a new post",
-        "description": "probably-edible",
+        "label": "Open today's patch",
+        "description": "Probably Edible: make sure today's post exists and go to it",
         "location": "subreddit",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/post-create"
+        "endpoint": "/internal/menu/open-today"
       },
       {
-        "label": "Example form",
-        "description": "Show a simple form",
+        "label": "Open a patch for testing",
+        "description": "Probably Edible: one more post for today, a second door to the same patch",
         "location": "subreddit",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/example-form"
+        "endpoint": "/internal/menu/open-test"
       }
     ]
   },
-  "forms": {
-    "exampleForm": "/internal/form/example-submit"
-  },
   "triggers": {
-    "onAppInstall": "/internal/triggers/on-app-install"
+    "onAppInstall": "/internal/triggers/on-app-install",
+    "onAppUpgrade": "/internal/triggers/on-app-upgrade"
+  },
+  "scheduler": {
+    "tasks": {
+      "daily": {
+        "endpoint": "/internal/cron/daily",
+        "cron": "1 0 * * *"
+      },
+      "tick": {
+        "endpoint": "/internal/cron/tick",
+        "cron": "*/30 * * * *"
+      }
+    }
   },
   "scripts": {
     "dev": "vite build --watch",

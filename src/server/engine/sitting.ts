@@ -3,24 +3,29 @@
 // (it voids what breaks them), so a route that checks here first and a Log
 // that was raced past the check end up agreeing.
 
+import { MAX_BITES } from '../../shared/log.ts';
 import type { LogEntry, Sitting } from '../../shared/log.ts';
 import type { Rule } from '../../shared/rules.ts';
-import { MAX_BITES, guessStatus } from './fold.ts';
+import { guessStatus, refutedBy } from './fold.ts';
 import type { Fold } from './fold.ts';
 
 /**
  * The one uid every logged-out visitor plays under. Guests share a single
  * plate per flush and their bites are not logged, so all guests together can
- * learn at most five fates the Log does not show. Never deal a guest hand by
- * a per-visitor id (a cookie-dropping script would get a fresh plate, and
- * fresh fates, on every request).
+ * learn at most five fates the Log does not show. Deal that plate from the
+ * opening (foldFlush(opened, [])), which never changes. Never deal a guest
+ * hand by a per-visitor id, or from the Log of the moment: a cookie-dropping
+ * script would get a fresh plate, and fresh fates, on every request.
  */
 export const GUEST_UID = 'guest';
 
 export type TastingCheck =
-  'ok' | 'not-in-hand' | 'already-eaten' | 'dead' | 'full';
+  'ok' | 'not-in-hand' | 'dead' | 'called' | 'already-eaten' | 'full';
 
-/** May this forager eat this species now? hand is their dealt five. */
+/**
+ * May this forager eat this species now? hand is the five they were dealt
+ * when the sitting began (the stored hand, not a fresh deal).
+ */
 export const checkTasting = (
   sitting: Sitting,
   hand: readonly number[],
@@ -28,28 +33,44 @@ export const checkTasting = (
 ): TastingCheck => {
   if (!hand.includes(species)) return 'not-in-hand';
   if (sitting.dead) return 'dead';
+  if (sitting.called) return 'called';
   if (sitting.eaten.includes(species)) return 'already-eaten';
   if (sitting.eaten.length >= MAX_BITES) return 'full';
   return 'ok';
 };
 
-export type CallCheck = 'ok' | 'cracked' | 'already-called' | 'not-a-theory';
+/**
+ * 'ok', or why not. The last two are refusals of the guess, not of the
+ * caller: they cost nothing and the call is still there to make.
+ *   'not-a-theory'  no flush of this form could hide such a rule
+ *   'ruled-out'     the Log already contradicts it; `by` is the first entry
+ *                   that does ("Hester ate one and lived"), or null when it
+ *                   was barred before the first entry (an earlier page of the
+ *                   field guide excludes it)
+ */
+export type CallCheck =
+  | { verdict: 'ok' | 'cracked' | 'already-called' | 'not-a-theory' }
+  | { verdict: 'ruled-out'; by: LogEntry | null };
 
 /**
- * May this forager make this call now? The dead may (a posthumous call).
- * 'not-a-theory' is a guess no flush of this form could hide: it can never be
- * right and would strike nothing, so it should not cost the player their one
- * call. A guess the Log has already ruled out is still 'ok' here; whether to
- * warn about it is the route's choice (guessStatus tells).
+ * May this forager make this call now? The dead may (a posthumous call). A
+ * guess that cannot be right is refused before it is spent: a wrong call
+ * costs half the bank, so the game does not take one it already knows is
+ * wrong. `by` is client-safe: it is a Log entry.
  */
 export const checkCall = (
   fold: Fold,
   sitting: Sitting,
   guess: Rule
 ): CallCheck => {
-  if (fold.cracked) return 'cracked';
-  if (sitting.called) return 'already-called';
-  return guessStatus(fold, guess) === 'not-a-theory' ? 'not-a-theory' : 'ok';
+  if (fold.cracked) return { verdict: 'cracked' };
+  if (sitting.called) return { verdict: 'already-called' };
+  const status = guessStatus(fold, guess);
+  if (status === 'not-a-theory') return { verdict: 'not-a-theory' };
+  if (status === 'ruled-out') {
+    return { verdict: 'ruled-out', by: refutedBy(fold, guess) };
+  }
+  return { verdict: 'ok' };
 };
 
 /**

@@ -27,6 +27,7 @@ const sitting = (over: Partial<Sitting> = {}): Sitting => ({
   called: false,
   banked: 0,
   callPay: 0,
+  lost: 0,
   ...over,
 });
 
@@ -54,25 +55,32 @@ test('checkTasting says why a bite is not allowed', () => {
     checkTasting(sitting({ eaten: [10, 20, 30] }), hand, 40),
     'full'
   );
+  // A call ends the sitting, right or wrong.
+  assert.equal(
+    checkTasting(sitting({ eaten: [10], called: true }), hand, 20),
+    'called'
+  );
+  // The reasons a player would want first: not theirs, then dead.
+  assert.equal(
+    checkTasting(sitting({ dead: true, called: true }), hand, 11),
+    'not-in-hand'
+  );
+  assert.equal(
+    checkTasting(sitting({ dead: true, called: true }), hand, 10),
+    'dead'
+  );
 });
 
-test('checkCall: one call each, none once cracked, and never on a non-theory', () => {
+test('checkCall: one call each, none once cracked', () => {
   const open = foldLog(1, []);
-  assert.equal(checkCall(open, sitting(), hasRing), 'ok');
+  assert.deepEqual(checkCall(open, sitting(), hasRing), { verdict: 'ok' });
   // The dead may call.
-  assert.equal(checkCall(open, sitting({ dead: true }), hasRing), 'ok');
-  assert.equal(
-    checkCall(open, sitting({ called: true }), hasRing),
-    'already-called'
-  );
-  assert.equal(checkCall(open, sitting(), lacksFunnel), 'not-a-theory');
-  const tierTwo = theorySet(2).theories[0];
-  assert.ok(tierTwo !== undefined);
-  assert.equal(checkCall(open, sitting(), tierTwo.rule), 'not-a-theory');
-  // A theory the Log has ruled out is still the player's to waste.
-  const ringed = speciesIdFromIndices([0, 0, 0, 0, 0, 0]);
-  const afterDeath = foldLog(1, [eat(1, { uid: 't2_a', name: 'a' }, ringed)]);
-  assert.equal(checkCall(afterDeath, sitting(), hasFunnel), 'ok');
+  assert.deepEqual(checkCall(open, sitting({ dead: true }), hasRing), {
+    verdict: 'ok',
+  });
+  assert.deepEqual(checkCall(open, sitting({ called: true }), hasRing), {
+    verdict: 'already-called',
+  });
 
   const cracked = foldLog(
     1,
@@ -90,7 +98,113 @@ test('checkCall: one call each, none once cracked, and never on a non-theory', (
         ts: i,
       }))
   );
-  assert.equal(checkCall(cracked, sitting(), hasRing), 'cracked');
+  assert.deepEqual(checkCall(cracked, sitting(), hasRing), {
+    verdict: 'cracked',
+  });
+});
+
+test('checkCall refuses a guess that cannot be right before it costs the call', () => {
+  const open = foldLog(1, []);
+  // No flush of this form could hide it.
+  assert.deepEqual(checkCall(open, sitting(), lacksFunnel), {
+    verdict: 'not-a-theory',
+  });
+  const tierTwo = theorySet(2).theories[0];
+  assert.ok(tierTwo !== undefined);
+  assert.deepEqual(checkCall(open, sitting(), tierTwo.rule), {
+    verdict: 'not-a-theory',
+  });
+
+  // The Log already contradicts it, and the refusal says where.
+  const hester: Who = {
+    uid: 'oldtimer:hester',
+    name: 'Hester',
+    oldTimer: true,
+  };
+  const bare = speciesIdFromIndices([3, 3, 3, 2, 1, 2]); // a bare funnel cap
+  const ringed = speciesIdFromIndices([0, 0, 0, 0, 0, 0]);
+  const log = [
+    eat(1, hester, bare),
+    eat(2, { uid: 't2_a', name: 'a' }, ringed),
+  ];
+  const fold = foldLog(1, log);
+  assert.deepEqual(checkCall(fold, sitting(), hasFunnel), {
+    verdict: 'ruled-out',
+    by: log[0],
+  });
+  const hasPores: Rule = {
+    tier: 1,
+    a: { trait: 'under', value: 2, has: true },
+  };
+  assert.deepEqual(checkCall(fold, sitting(), hasPores), {
+    verdict: 'ruled-out',
+    by: log[0],
+  });
+  const hasDome: Rule = { tier: 1, a: { trait: 'cap', value: 1, has: true } };
+  assert.deepEqual(checkCall(fold, sitting(), hasDome), {
+    verdict: 'ruled-out',
+    by: log[1],
+  });
+  assert.deepEqual(checkCall(fold, sitting(), hasRing), { verdict: 'ok' });
+
+  // Struck through by somebody's wrong call: that call is the reason.
+  const hasBone: Rule = {
+    tier: 1,
+    a: { trait: 'colour', value: 0, has: true },
+  };
+  const struck: LogEntry = {
+    seq: 3,
+    kind: 'call',
+    who: { uid: 't2_b', name: 'b' },
+    correct: false,
+    standing: 6,
+    rule: hasBone,
+    ts: 3,
+  };
+  assert.deepEqual(
+    checkCall(foldLog(1, [...log, struck]), sitting(), hasBone),
+    { verdict: 'ruled-out', by: struck }
+  );
+  // Barred from the start: ruled out, with no entry to point at.
+  assert.deepEqual(checkCall(foldLog(1, [], [hasRing]), sitting(), hasRing), {
+    verdict: 'ruled-out',
+    by: null,
+  });
+  // The order of refusals: a spent call first, then the guess itself.
+  assert.deepEqual(
+    checkCall(fold, sitting({ called: true }), hasFunnel).verdict,
+    'already-called'
+  );
+});
+
+test('what checkCall refuses, the fold voids, and what it allows, the fold counts', () => {
+  const who: Who = { uid: 't2_a', name: 'a' };
+  const bare = speciesIdFromIndices([3, 3, 3, 2, 1, 2]);
+  const base = [eat(1, { uid: 't2_z', name: 'z' }, bare)];
+  const guesses = [
+    hasRing,
+    hasFunnel,
+    lacksFunnel,
+    theorySet(2).theories[0]?.rule,
+  ];
+  for (const guess of guesses) {
+    assert.ok(guess !== undefined);
+    const before = foldLog(1, base);
+    const allowed =
+      checkCall(before, sittingOf(before, who.uid), guess).verdict === 'ok';
+    const row: LogEntry = {
+      seq: 2,
+      kind: 'call',
+      who,
+      correct: false,
+      standing: before.standing.count,
+      rule: guess,
+      ts: 2,
+    };
+    const after = foldLog(1, [...base, row]);
+    assert.equal(after.steps[1]?.voided, !allowed);
+    assert.equal(sittingOf(after, who.uid).called, allowed);
+  }
 });
 
 test('what checkTasting allows, the fold does not void, and the other way round', () => {

@@ -3,20 +3,29 @@
 //
 //   - a tasting removes every theory that predicted the other fate;
 //   - a wrong call removes the theory it named (matched by kill set, so any
-//     phrasing of the same rule counts; a guess that was never a theory, or is
-//     already dead, removes nothing);
+//     phrasing of the same rule counts) and halves what its caller had
+//     banked, rounded down;
 //   - a correct call removes nothing and reveals nothing.
+//
+// A sitting is one forager's visit to one flush: up to MAX_BITES bites and at
+// most one call. The bites stop at the third, at death and at the call. The
+// dead may still call (nothing to lose, paid if right).
 //
 // The Log's seq order is also the referee. Requests race and Redis has no
 // transactions here, so rows the game forbids can reach the Log; the fold
 // voids them where they stand. A voided entry counts in no tally, rules
-// nothing out, pays nothing and wins nothing:
+// nothing out, pays nothing, costs nothing and wins nothing:
 //
 //   - a bite by a forager who has already died in this flush;
+//   - a bite by a forager who has already called (the call ends the sitting);
 //   - a second bite of the same species by the same forager;
 //   - a fourth bite by a player (old-timers have no limit);
 //   - a second call by the same forager;
-//   - any call made once the flush is cracked (the rule is published by then).
+//   - any call made once the flush is cracked (the rule is published by then);
+//   - a wrong call whose guess is not standing where it lands: never a theory
+//     of this tier, or already ruled out. checkCall refuses such a guess
+//     before it is spent, and a row that got past it in a race is refused
+//     here: the caller keeps the call and the points.
 //
 // A flush starts from its tier's theories minus the `barred` ones: rules that
 // everybody can already tell it does not hide (see flush.ts). Leaving them in
@@ -25,6 +34,7 @@
 // Cost: one AND and popcount over a few words per entry. A hundred entries
 // against a few hundred theories fold in well under a tenth of a millisecond.
 
+import { MAX_BITES } from '../../shared/log.ts';
 import type {
   CalledIt,
   Canary,
@@ -33,11 +43,12 @@ import type {
   Sitting,
   Step,
 } from '../../shared/log.ts';
-import { copyRule } from '../../shared/rules.ts';
+import { copyRule, ruleKills } from '../../shared/rules.ts';
 import type { Rule, Tier } from '../../shared/rules.ts';
 import { andCount, popcount, testBit } from './bits.ts';
 import { callPay, payForShare } from './scoring.ts';
 import {
+  sameKillSet,
   startingTheories,
   theoryAt,
   theoryIndex,
@@ -45,11 +56,13 @@ import {
 } from './theories.ts';
 import type { Standing } from './theories.ts';
 
-/** How many mushrooms a player may eat in one sitting. */
-export const MAX_BITES = 3;
-
 export type Fold = {
   tier: Tier;
+  /**
+   * The whole Log in seq order, seeds first: entries[i] is what steps[i]
+   * describes. Entries whose step is voided are still here.
+   */
+  entries: readonly LogEntry[];
   /** The theories still alive. The hidden rule is always among them. */
   standing: Standing;
   /** Tastings in the Log, old-timers included. */
@@ -101,6 +114,7 @@ const newSitting = (): Sitting => ({
   called: false,
   banked: 0,
   callPay: 0,
+  lost: 0,
 });
 
 /**
@@ -127,7 +141,8 @@ export const foldLog = (
   let canary: Canary | null = null;
   let calledIt: CalledIt | null = null;
 
-  for (const entry of inSeqOrder(entries)) {
+  const ordered = inSeqOrder(entries);
+  for (const entry of ordered) {
     const standingBefore = count;
     const isPlayer = entry.who.oldTimer !== true;
     let sitting = sittings.get(entry.who.uid);
@@ -141,6 +156,7 @@ export const foldLog = (
     if (entry.kind === 'eat') {
       voided =
         sitting.dead ||
+        sitting.called ||
         sitting.eaten.includes(entry.species) ||
         (isPlayer && sitting.eaten.length >= MAX_BITES);
       if (!voided) {
@@ -181,6 +197,13 @@ export const foldLog = (
     } else {
       // A cracked flush has published its rule: nothing is left to call.
       voided = sitting.called || standingBefore <= 1;
+      // A wrong guess must name a theory that is standing here; otherwise it
+      // would have been refused, and is refused now.
+      let struck = -1;
+      if (!voided && !entry.correct) {
+        struck = entry.rule.tier === tier ? theoryIndex(tier, entry.rule) : -1;
+        if (struck < 0 || !testBit(bits, struck)) voided = true;
+      }
       if (!voided) {
         sitting.called = true;
         if (entry.correct) {
@@ -193,14 +216,15 @@ export const foldLog = (
               standing: standingBefore,
             };
           }
-        } else if (entry.rule.tier === tier) {
-          const index = theoryIndex(tier, entry.rule);
-          if (index >= 0 && testBit(bits, index)) {
-            const w = index >>> 5;
-            bits[w] = (bits[w] ?? 0) & ~(1 << (index & 31));
-            count -= 1;
-            idle = 0;
-          }
+        } else {
+          const w = struck >>> 5;
+          bits[w] = (bits[w] ?? 0) & ~(1 << (struck & 31));
+          count -= 1;
+          idle = 0;
+          // The stake: half the bank, the odd point going with it.
+          const kept = Math.floor(sitting.banked / 2);
+          sitting.lost = sitting.banked - kept;
+          sitting.banked = kept;
         }
       }
     }
@@ -228,6 +252,7 @@ export const foldLog = (
 
   return {
     tier,
+    entries: ordered,
     standing,
     tastings,
     fed: [...sittings.values()].filter((s) => s.eaten.length > 0).length,
@@ -280,6 +305,31 @@ export const publicFold = (fold: Fold): PublicFold => ({
         : { ...fold.honours.calledIt, who: { ...fold.honours.calledIt.who } },
   },
 });
+
+/**
+ * The first Log entry that contradicts a guess, for a refusal that can say
+ * why ("Hester ate one and lived"): the earliest tasting whose fate the guess
+ * gets wrong, or the wrong call that already struck it through. null when
+ * nothing in the Log contradicts it: it is still standing, or it was barred
+ * before the first entry (flush.ts). Voided entries are never named.
+ */
+export const refutedBy = (fold: Fold, guess: Rule): LogEntry | null => {
+  for (const [i, entry] of fold.entries.entries()) {
+    if (fold.steps[i]?.voided !== false) continue;
+    if (entry.kind === 'eat') {
+      if (ruleKills(guess, entry.species) !== (entry.fate === 'died')) {
+        return entry;
+      }
+    } else if (
+      !entry.correct &&
+      entry.rule.tier === guess.tier &&
+      sameKillSet(entry.rule, guess)
+    ) {
+      return entry;
+    }
+  }
+  return null;
+};
 
 /** Where a guess stands before it is spent as the player's one call. */
 export type GuessStatus = 'not-a-theory' | 'ruled-out' | 'standing';

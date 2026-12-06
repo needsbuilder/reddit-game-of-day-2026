@@ -42,7 +42,8 @@ export type EatEntry = {
  * made (always 2 or more: a cracked flush takes no calls); for display and
  * honours use the fold's Step.standingBefore, which is the count in seq order.
  * A wrong call carries its rule (shown struck through, and ruled out for
- * everyone). A correct call never carries the rule.
+ * everyone); it also costs the caller half their banked points, which the
+ * fold works out. A correct call never carries the rule.
  */
 export type CallEntry =
   | {
@@ -79,9 +80,10 @@ export type Step = {
   /** Points it earned: a surviving bite's dots, a correct call's pay, else 0. */
   pay: number;
   /**
-   * The entry broke the rules of the table (a bite by the dead, a second
-   * helping of the same mushroom, a fourth bite, a second call, a call on a
-   * cracked flush). It counts for nothing and should not be shown.
+   * The entry broke the rules of the table (a bite by the dead or after a
+   * call, a second helping of the same mushroom, a fourth bite, a second
+   * call, a call on a cracked flush, a wrong call naming something the Log
+   * had already ruled out). It counts for nothing and should not be shown.
    */
   voided: boolean;
 };
@@ -122,18 +124,41 @@ export type PublicFold = {
   honours: { canary: Canary | null; calledIt: CalledIt | null };
 };
 
-/** One forager's sitting in one flush, as the Log records it. */
+/** How many mushrooms a player may eat in one sitting. */
+export const MAX_BITES = 3;
+
+/**
+ * One forager's sitting in one flush, as the Log records it. A player sits
+ * once a day: up to MAX_BITES bites from one hand of five, and at most one
+ * call. The bites stop at the third, at death and at the call; a dead player
+ * may still make the call.
+ */
 export type Sitting = {
   /** Species eaten, in order. */
   eaten: number[];
   dead: boolean;
-  /** Has used the one Call it. */
+  /** Has used the one Call it. Nothing is eaten after it. */
   called: boolean;
-  /** Points from surviving bites; back to 0 on death. */
+  /**
+   * Points from surviving bites as they stand now: back to 0 on death, and
+   * halved (rounded down) by a wrong call.
+   */
   banked: number;
   /** Points from a correct call (0 if none); death does not touch these. */
   callPay: number;
+  /** What a wrong call took out of the bank (0 if none, or nothing to take). */
+  lost: number;
 };
+
+/** The sitting's score for the day: what is banked plus what the call paid. */
+export const dayPoints = (sitting: Sitting): number =>
+  sitting.banked + sitting.callPay;
+
+/** How many more mushrooms this sitting may eat. */
+export const bitesLeft = (sitting: Sitting): number =>
+  sitting.dead || sitting.called
+    ? 0
+    : Math.max(0, MAX_BITES - sitting.eaten.length);
 
 /** The part of an opened flush that is public from the start. */
 export type PublicFlush = { tier: Tier; seeds: EatEntry[]; openedAt: number };

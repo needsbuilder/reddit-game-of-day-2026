@@ -1,78 +1,174 @@
+// Placeholder for the expanded page: a developer's panel over the server.
+// Bare buttons for every route and the JSON that comes back. It exists so the
+// server can be play-tested on Reddit before the real UI lands. Nothing here
+// is the design, and nothing here trusts the response beyond what it shows.
+
 import './index.css';
 
-import { StrictMode } from 'react';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { navigateTo } from '@devvit/web/client';
-import { useCounter } from './hooks/useCounter';
+import { GUEST_PARAM } from '../shared/api.ts';
+import { isRecord } from '../shared/rules.ts';
 
-export const App = () => {
-  const { count, username, loading, increment, decrement } = useCounter();
+type Reply = {
+  text: string;
+  guest: string | null;
+  hand: number[];
+  dots: number[];
+};
+
+const numbers = (x: unknown): number[] =>
+  Array.isArray(x) ? x.filter((n): n is number => typeof n === 'number') : [];
+
+// The few things the panel needs out of a response, checked as it reads them.
+const replyOf = (data: unknown): Reply => {
+  const state = isRecord(data) ? data['state'] : undefined;
+  const guest = isRecord(state) ? state['guest'] : undefined;
+  const sitting = isRecord(state) ? state['sitting'] : undefined;
+  return {
+    text: JSON.stringify(data, null, 2),
+    guest: typeof guest === 'string' ? guest : null,
+    hand: isRecord(sitting) ? numbers(sitting['hand']) : [],
+    dots: isRecord(sitting) ? numbers(sitting['dots']) : [],
+  };
+};
+
+const EMPTY: Reply = { text: '', guest: null, hand: [], dots: [] };
+const SAMPLE_RULE = '{"tier":1,"a":{"trait":"ring","value":0,"has":true}}';
+
+type Answer = { reply: Reply | null; status: string };
+
+// One round trip. Never throws: a failure is a status line.
+const ask = async (
+  path: string,
+  body?: Record<string, unknown>
+): Promise<Answer> => {
+  try {
+    const res =
+      body === undefined
+        ? await fetch(path)
+        : await fetch(path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+    const data: unknown = await res.json();
+    return { reply: replyOf(data), status: `${path} answered ${res.status}` };
+  } catch (error) {
+    return { reply: null, status: `${path} failed: ${String(error)}` };
+  }
+};
+
+export const Panel = () => {
+  const [reply, setReply] = useState<Reply>(EMPTY);
+  const [status, setStatus] = useState('loading');
+  const [rule, setRule] = useState(SAMPLE_RULE);
+  const [note, setNote] = useState('');
+
+  const show = useCallback((answer: Answer) => {
+    if (answer.reply !== null) setReply(answer.reply);
+    setStatus(answer.status);
+  }, []);
+
+  const send = (path: string, body?: Record<string, unknown>) => {
+    setStatus(`${path} ...`);
+    void ask(path, body).then(show);
+  };
+
+  useEffect(() => {
+    let current = true;
+    void ask('/api/patch').then((answer) => {
+      if (current) show(answer);
+    });
+    return () => {
+      current = false;
+    };
+  }, [show]);
+
+  const { guest } = reply;
+  const query =
+    guest === null ? '' : `?${GUEST_PARAM}=${encodeURIComponent(guest)}`;
+  const call = () => {
+    try {
+      const parsed: unknown = JSON.parse(rule);
+      send('/api/call', { rule: parsed });
+    } catch {
+      setStatus('the rule is not JSON');
+    }
+  };
+  const button = 'border border-neutral-900 px-2 py-1';
+
   return (
-    <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-white dark:bg-gray-900">
-      <img
-        className="object-contain w-1/2 max-w-[250px] mx-auto"
-        src="/snoo.png"
-        alt="Snoo"
-      />
-      <div className="flex flex-col items-center gap-2">
-        <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-gray-100">
-          {username ? `Hey ${username} 👋` : ''}
-        </h1>
-        <p className="text-base text-center text-gray-600 dark:text-gray-300">
-          Edit{' '}
-          <span className="bg-[#e5ebee] dark:bg-gray-700 px-1 py-0.5 rounded">
-            src/client/game.tsx
-          </span>{' '}
-          to get started.
-        </p>
-      </div>
-      <div className="flex items-center justify-center mt-5">
-        <button
-          className="flex items-center justify-center bg-[#d93900] dark:bg-orange-600 text-white w-14 h-14 text-[2.5em] rounded-full cursor-pointer font-mono leading-none transition-colors hover:bg-[#c23300] dark:hover:bg-orange-700"
-          onClick={decrement}
-          disabled={loading}
-        >
-          -
+    <main className="flex min-h-full flex-col gap-2 p-3 font-mono text-xs text-neutral-900">
+      <h1 className="text-sm font-bold">Probably Edible (debug build)</h1>
+      <p>{status}</p>
+      <div className="flex flex-wrap gap-2">
+        <button className={button} onClick={() => send(`/api/patch${query}`)}>
+          patch
         </button>
-        <span className="text-[1.8em] font-medium mx-5 min-w-[50px] text-center leading-none text-gray-900 dark:text-white">
-          {loading ? '...' : count}
-        </span>
         <button
-          className="flex items-center justify-center bg-[#d93900] dark:bg-orange-600 text-white w-14 h-14 text-[2.5em] rounded-full cursor-pointer font-mono leading-none transition-colors hover:bg-[#c23300] dark:hover:bg-orange-700"
-          onClick={increment}
-          disabled={loading}
+          className={button}
+          onClick={() => send('/api/sitting/start', { guest })}
         >
-          +
+          start sitting
+        </button>
+        {reply.hand.map((species, i) => (
+          <button
+            key={species}
+            className={button}
+            onClick={() => send('/api/eat', { species, guest })}
+          >
+            eat {species} ({reply.dots[i] ?? '?'} dots)
+          </button>
+        ))}
+        <button
+          className={button}
+          onClick={() => send(`/api/lifelist${query}`)}
+        >
+          life list
+        </button>
+        <button className={button} onClick={() => send(`/api/guide${query}`)}>
+          guide
         </button>
       </div>
-      <footer className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-3 text-[0.8em] text-gray-600 dark:text-gray-400">
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://developers.reddit.com/docs')}
-        >
-          Docs
+      <div className="flex gap-2">
+        <input
+          className="min-w-0 flex-1 border border-neutral-400 px-2 py-1"
+          aria-label="rule as JSON"
+          value={rule}
+          onChange={(event) => setRule(event.target.value)}
+        />
+        <button className={button} onClick={call}>
+          call it
         </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
+      </div>
+      <div className="flex gap-2">
+        <input
+          className="min-w-0 flex-1 border border-neutral-400 px-2 py-1"
+          aria-label="your own sentence"
+          placeholder="your own sentence (posted as a comment)"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+        />
         <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://www.reddit.com/r/Devvit')}
+          className={button}
+          onClick={() => send('/api/share', { text: note })}
         >
-          r/Devvit
+          share
         </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://discord.com/invite/R7yu2wh9Qz')}
-        >
-          Discord
-        </button>
-      </footer>
-    </div>
+      </div>
+      <pre className="whitespace-pre-wrap break-all border border-neutral-300 p-2">
+        {reply.text}
+      </pre>
+    </main>
   );
 };
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
-);
+const root = document.getElementById('root');
+if (root !== null) {
+  createRoot(root).render(
+    <StrictMode>
+      <Panel />
+    </StrictMode>
+  );
+}

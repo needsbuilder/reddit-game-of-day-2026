@@ -3,10 +3,11 @@
 //
 // openFlush is called once per flush. Its result, the OpenedFlush record, is
 // stored (hSetNX) and is from then on the only description of that flush:
-// tastings are judged by its rule, hands are dealt from it, and its seeds are
-// the first entries of the Log without ever being written as Log rows. A
-// deploy that changes this generator mid-day therefore changes nothing for a
-// flush that is already open.
+// tastings are judged by its rule, and its seeds are the first entries of
+// the Log without ever being written as Log rows. A deploy that changes this
+// generator mid-day therefore changes nothing for a flush that is already
+// open. (Hands are dealt from the fold of the Log, not from this record:
+// hand.ts.)
 //
 // The rule
 //   Drawn from the tier's theory set with a stream keyed by the salt. Two
@@ -24,12 +25,14 @@
 //   3 to 6 tastings by old-timers, searched until
 //     - the theories left standing land in SEED_BAND for the tier;
 //     - there is at least one death and one survival;
+//     - at most four of the six old-timers are dead, so that two are left to
+//       go on tasting after the opening (the drip, below);
 //     - a trait value the rule condemns shows a true pattern: at least two
-//       seed tastings share it and every seed tasting that has it died. (All
-//       three tiers have a "has" literal to build this on. A pattern built on
-//       a tier 2 pardon, "two with stripes lived", looks like any other pair
-//       of survivors; on the condemning value every flush opens with at least
-//       one "2 eaten, 2 dead" line.)
+//       seed tastings share it and every seed tasting that has it died. (Every
+//       theory of every tier asserts at least one value to build this on. A
+//       pattern built on a tier 2 pardon, "two striped ones lived", looks
+//       like any other pair of survivors; on the condemning value every flush
+//       opens with at least one "2 eaten, 2 dead" line.)
 //     - every theory left standing would pass that same pattern test, so
 //       knowing how seeds are made (the source is public) rules out nothing
 //       that the fold still counts;
@@ -42,6 +45,16 @@
 // with no seed deaths at all, which would also make the pattern impossible.
 // Tier 3's band of 30 to 60 is in practice 30 to 43: one death already leaves
 // 61 of 134, and the pattern needs two.
+//
+// The drip
+//   A quiet subreddit should still find a patch that somebody has been at.
+//   After the opening the old-timers go on tasting, one at a time, at times
+//   fixed when the flush opens: the first 20 to 40 minutes in, then every 40
+//   to 90 minutes. They never crack a flush and they stop for good once
+//   DRIP_UNTIL (four) or fewer theories stand, or when the last of them is
+//   dead. What they leave is a patch one visitor can finish: see
+//   oldTimerDripDue and nextOldTimerTasting, and the DRIP rows of
+//   tools/sim/balance.ts for how that goes.
 
 import type { EatEntry, LogEntry, PublicFlush, Who } from '../../shared/log.ts';
 import { parseLogEntry } from '../../shared/log.ts';
@@ -68,6 +81,7 @@ import { randomSpecies, relative, withTrait } from './kin.ts';
 import { eatPay } from './scoring.ts';
 import {
   afterTasting,
+  killVotes,
   standingIndices,
   startingTheories,
   theoryAt,
@@ -119,7 +133,17 @@ export const FIRST_PLAYER_SEQ = MAX_SEEDS + 1;
 // what a clock read in seconds will not reach for thirty thousand years).
 const MIN_OPENED_AT = 1_000_000_000_000;
 
-const SEARCH_ATTEMPTS = 600;
+/**
+ * The seeds never kill more old-timers than this: two of the six are always
+ * left alive to go on tasting.
+ */
+export const MAX_SEED_DEATHS = OLD_TIMERS.length - 2;
+
+// Drafts tried before the seed search gives up. Tiers 1 and 3 land on the
+// first or second; tier 2, with 266 theories to bring down to 40, takes a
+// median of 13 and has needed as many as 225. The limit is far above that:
+// falling back would open a flush whose seeds are outside the band.
+const SEARCH_ATTEMPTS = 3000;
 const CANDIDATES = 48;
 const MEMO_LIMIT = 512;
 
@@ -205,8 +229,8 @@ const rulePicks = (
 
 // --- the seeds ------------------------------------------------------------------
 
-// The literal a seed pattern is built on: one that condemns, if the rule has
-// one (every theory in the three sets does).
+// The literal a seed pattern is built on: one that condemns (asserts a
+// value), if the rule has one. Every theory in the three sets does.
 const patternLiterals = (rule: Rule): Literal[] => {
   const literals = ruleLiterals(rule);
   const condemning = literals.filter((literal) => literal.has);
@@ -216,9 +240,10 @@ const patternLiterals = (rule: Rule): Literal[] => {
 /**
  * The pattern test: do these tastings show, for some trait value this rule
  * turns on, at least two tastings that share it, all with the fate the rule
- * gives that value (died for a "has" literal; lived for a "lacks" literal,
- * used only by a rule with no "has")? True of the hidden rule in every seed
- * set the generator accepts, and of every theory the seeds leave standing.
+ * gives that value (died for a value it asserts; lived for a value it denies,
+ * used only by a rule that asserts nothing)? True of the hidden rule in every
+ * seed set the generator accepts, and of every theory the seeds leave
+ * standing.
  */
 export const showsPattern = (
   rule: Rule,
@@ -247,7 +272,8 @@ const bandMiss = (tier: Tier, count: number): number => {
 // whatever brings the standing count into the band, steering for this
 // attempt's aim (a count drawn evenly from the band, so flushes do not all
 // open at the easy end of it), then a few quiet ones that change little.
-// Never lets the count fall under the band.
+// Never lets the count fall under the band, and never kills more than
+// MAX_SEED_DEATHS old-timers.
 const draftSeeds = (
   tier: Tier,
   rule: Rule,
@@ -257,7 +283,7 @@ const draftSeeds = (
   const band = SEED_BAND[tier];
   const literal = pickOne(rng, patternLiterals(rule));
   const slot = traitSlot(literal.trait);
-  // The true direction: a "has" value kills, a "lacks" value protects.
+  // The true direction: an asserted value kills, a denied one protects.
   const patternDies = literal.has;
   const wanted = 3 + rng.int(MAX_SEEDS - 2);
   const aim = band.min + rng.int(band.max - band.min + 1);
@@ -266,6 +292,7 @@ const draftSeeds = (
   let standing = start;
   let patternCount = 0;
   let otherCount = 0;
+  let deaths = 0;
   const settled = (): boolean => patternCount >= 2 && otherCount >= 1;
 
   while (picks.length < MAX_SEEDS) {
@@ -285,6 +312,7 @@ const draftSeeds = (
       if (needPattern) id = withTrait(id, slot, literal.value);
       if (picks.includes(id) || options.some((o) => o.id === id)) continue;
       const dies = ruleKills(rule, id);
+      if (dies && deaths >= MAX_SEED_DEATHS) continue;
       const isPattern = traitIndices(id)[slot] === literal.value;
       // Every tasting with the pattern value must meet the pattern's fate.
       if (isPattern && dies !== patternDies) continue;
@@ -318,6 +346,7 @@ const draftSeeds = (
     standing = chosen.next;
     if (chosen.isPattern) patternCount += 1;
     if (chosen.dies !== patternDies) otherCount += 1;
+    if (chosen.dies) deaths += 1;
   }
   return { picks, settled: settled(), count: standing.count };
 };
@@ -575,39 +604,79 @@ export const foldFlush = (
 
 // --- old-timers after the opening -----------------------------------------------
 
-/**
- * How many unprompted old-timer tastings a flush gets while nobody plays.
- * None on tier 1, where two of them crack most flushes on their own. Three on
- * tiers 2 and 3: that leaves about ten theories for the first visitor instead
- * of thirty, without doing the visitor's work. (Balance numbers: see
- * tools/sim/balance.ts, EMPTY section.)
- */
-export const OLD_TIMER_DRIP: Record<Tier, number> = { 1: 0, 2: 3, 3: 3 };
+/** The drip stops for good once this few theories (or fewer) stand. */
+export const DRIP_UNTIL = 4;
 
-// Minutes between one unprompted tasting and the next. A draft: nothing in
-// the balance numbers depends on it, only how lively an empty patch feels.
+/**
+ * The most drip tastings a flush can ever get. The old-timers are nearly
+ * always done well before it (see the DRIP rows of the simulator); the cap is
+ * there so the schedule is a finite list.
+ */
+export const OLD_TIMER_DRIP_MAX = 12;
+
+// Minutes from the opening to the first drip tasting, and from each one to
+// the next.
+const DRIP_FIRST_MINUTES = { min: 20, max: 40 };
 const DRIP_GAP_MINUTES = { min: 40, max: 90 };
 
+// The share of standing theories an old-timer likes to see condemning the
+// mushroom they pick: enough that eating it settles something, not so much
+// that they are likely to die of it. Measured over 300 flushes a tier before
+// the choice was made: aiming at an even split, 18% of tier 3 drips ran out
+// of old-timers with more than four theories standing; aiming at a quarter,
+// 3%, for one more tasting at the 90th percentile. With the seeds leaving two
+// old-timers alive that is now under 1% (the DRIP rows of the simulator).
+const OLD_TIMER_TASTE = 0.25;
+
+const livingOldTimers = (fold: Fold): OldTimer[] =>
+  OLD_TIMERS.filter(
+    (oldTimer) => fold.sittings.get(oldTimer.uid)?.dead !== true
+  );
+
+// Is there nothing more for the drip to do in this flush?
+const dripOver = (fold: Fold): boolean =>
+  fold.contradicted ||
+  fold.standing.count <= DRIP_UNTIL ||
+  livingOldTimers(fold).length === 0;
+
+/** One drip tasting that has fallen due: its number and the instant it was due. */
+export type DripDue = { k: number; at: number };
+
 /**
- * Which unprompted old-timer tastings are due at an instant: a list of k
- * (1..OLD_TIMER_DRIP for the tier), each to be fetched with
- * nextOldTimerTasting. The due times are fixed when the flush opens, so two
- * requests always agree on what is due; claim each k with hSetNX before
- * appending it.
+ * The drip tastings that are due at an instant and not yet in `rows`, oldest
+ * first. Empty once the drip is over for this flush: DRIP_UNTIL or fewer
+ * theories standing, or no old-timer left alive.
+ *
+ * The times are fixed when the flush opens (the first 20 to 40 minutes after
+ * openedAt, then one every 40 to 90 minutes, OLD_TIMER_DRIP_MAX at most), so
+ * two requests always agree on what is due. For each one, in order: claim k
+ * with hSetNX, ask nextOldTimerTasting(opened, key, k, rows, { mayCrack:
+ * false }), and append the judged row with ts = at, so that a patch nobody
+ * visited for six hours shows tastings spread over those hours. A tasting is
+ * recognised as done by that ts; a row written with another ts only means k
+ * is offered again and the hSetNX turns it away.
  */
 export const oldTimerDripDue = (
   opened: OpenedFlush,
   key: FlushKey,
+  rows: readonly LogEntry[],
   atMs: number
-): number[] => {
+): DripDue[] => {
   checkKey(key);
+  if (dripOver(foldFlush(opened, rows))) return [];
   const rng = keyedRng(key.salt, 'drip', key.day, key.flush);
-  const due: number[] = [];
+  const due: DripDue[] = [];
   let at = opened.openedAt;
-  for (let k = 1; k <= OLD_TIMER_DRIP[opened.tier]; k++) {
-    const span = DRIP_GAP_MINUTES.max - DRIP_GAP_MINUTES.min + 1;
-    at += (DRIP_GAP_MINUTES.min + rng.int(span)) * 60_000;
-    if (at <= atMs) due.push(k);
+  for (let k = 1; k <= OLD_TIMER_DRIP_MAX; k++) {
+    const gap = k === 1 ? DRIP_FIRST_MINUTES : DRIP_GAP_MINUTES;
+    at += (gap.min + rng.int(gap.max - gap.min + 1)) * 60_000;
+    if (at > atMs) break;
+    const when = at;
+    const done = rows.some(
+      (row) =>
+        row.kind === 'eat' && row.who.oldTimer === true && row.ts === when
+    );
+    if (!done) due.push({ k, at });
   }
   return due;
 };
@@ -619,18 +688,21 @@ export const oldTimerDripDue = (
  * same answer, so a tasting added twice by racing requests is a repeat the
  * fold voids. The caller resolves the fate with judgeTasting.
  *
- * Returns null when the flush is cracked (or its Log contradicted), when
- * every old-timer has died in it, or when nothing suitable turns up.
+ * mayCrack: false is the drip. The old-timers then never finish the job (they
+ * skip any mushroom whose fate would leave fewer than two theories), and
+ * they stay home altogether once DRIP_UNTIL or fewer theories stand. (The
+ * skipping uses the hidden rule but shows nothing: a watcher only ever sees
+ * tastings that left the flush open.) Pass true where finishing is the point,
+ * as in a stall-breaker when the players have stopped ruling anything out.
  *
- * mayCrack: false keeps the old-timers from ever finishing the job. They
- * then skip any mushroom whose fate would leave fewer than two theories, so
- * an empty subreddit does not burn through its flushes overnight. (The check
- * uses the hidden rule but shows nothing: a watcher only ever sees tastings
- * that left the flush open.) Pass true where finishing is the point, as in a
- * stall-breaker when the players have stopped ruling anything out.
+ * Returns null when there is nothing for them to do: the flush is cracked
+ * (or its Log contradicted), every old-timer has died in it, the drip is
+ * over, or nothing worth eating turns up.
  *
- * They choose like people: mostly a near relative of something already in
- * the Log, and something the evidence has not already settled.
+ * They choose like people who would rather live: mostly a near relative of
+ * something already in the Log, never something the evidence has already
+ * settled, and by preference a mushroom that about a quarter of the standing
+ * theories condemn.
  */
 export const nextOldTimerTasting = (
   opened: OpenedFlush,
@@ -642,13 +714,12 @@ export const nextOldTimerTasting = (
   checkKey(key);
   const fold = foldFlush(opened, rows);
   if (fold.cracked || fold.contradicted) return null;
+  if (!options.mayCrack && dripOver(fold)) return null;
 
   const eaten: number[] = [];
   for (const sitting of fold.sittings.values()) eaten.push(...sitting.eaten);
   eaten.sort((a, b) => a - b);
-  const living = OLD_TIMERS.filter(
-    (oldTimer) => fold.sittings.get(oldTimer.uid)?.dead !== true
-  );
+  const living = livingOldTimers(fold);
   if (living.length === 0) return null;
 
   const rng = keyedRng(key.salt, 'later', key.day, key.flush, k);
@@ -659,15 +730,26 @@ export const nextOldTimerTasting = (
     (options.mayCrack ||
       afterTasting(standing, id, ruleKills(opened.rule, id)).count >= 2);
 
-  let anyNew: number | null = null;
-  for (let tries = 0; tries < 60; tries++) {
+  // Most days an old-timer tries something like what is already in the Log;
+  // now and then one wanders off across the patch. If nothing like the Log
+  // is still an open question, anything in the book will do.
+  const wanders = eaten.length === 0 || rng.next() >= 0.85;
+  let pick: number | null = null;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (let tries = 0; tries < 240 && (tries < 60 || pick === null); tries++) {
     const id =
-      eaten.length > 0 && rng.next() < 0.85
-        ? relative(rng, pickOne(rng, eaten), 1 + rng.int(2))
-        : randomSpecies(rng);
+      wanders || tries >= 60
+        ? randomSpecies(rng)
+        : relative(rng, pickOne(rng, eaten), 1 + rng.int(2));
+    const votes = killVotes(standing, id);
+    // Settled either way: eating it would tell nobody anything.
+    if (votes === 0 || votes === standing.count) continue;
     if (!allowed(id)) continue;
-    anyNew ??= id;
-    if (eatPay(id, standing) >= 2) return { who, species: id };
+    const miss = Math.abs(votes / standing.count - OLD_TIMER_TASTE);
+    if (miss < nearest) {
+      nearest = miss;
+      pick = id;
+    }
   }
-  return anyNew === null ? null : { who, species: anyNew };
+  return pick === null ? null : { who, species: pick };
 };
