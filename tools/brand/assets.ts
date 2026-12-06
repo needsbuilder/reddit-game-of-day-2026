@@ -105,21 +105,19 @@ const shoot = (
 }
 
 // --- banners: a frieze of specimens between two rules ----------------------
-// No words: Reddit prints the community's name beside the banner, crops the
-// banner to the screen, and lays its own controls over the lower left.
-const ROW = [
-  [4, 3, 1, 0, 0, 1], // slate spotted bell
-  [3, 1, 2, 2, 1, 2], // ochre striped funnel, crooked
-  [0, 0, 3, 1, 1, 0], // bone scaly button
-  [2, 2, 0, 0, 0, 1], // madder plain flat
-  [4, 0, 2, 2, 0, 2], // bone striped bell, crooked
-  [1, 1, 1, 1, 1, 0], // ochre spotted dome
-  [3, 3, 3, 0, 1, 1], // slate scaly funnel
-  [1, 2, 1, 1, 0, 0], // madder spotted dome
-  [0, 1, 0, 2, 1, 1], // ochre plain button, crooked
-  [2, 3, 1, 1, 0, 0], // slate spotted flat
-  [4, 2, 3, 0, 1, 2], // madder scaly bell
-].map(id);
+// No words: Reddit prints the community's name beside the banner, and shows
+// it as a thin strip (at least 1072x128 on desktop, 1080x128 in the apps).
+// The frieze walks the trait space so no two neighbours share a cap or colour.
+const ROW = Array.from({ length: 18 }, (_, i) =>
+  id([
+    i % 5,
+    (i * 3 + 1) % 4,
+    (i * 7 + 2) % 4,
+    (i * 2) % 3,
+    i % 2,
+    (i * 5 + 1) % 3,
+  ])
+);
 
 const banner = (
   name: string,
@@ -154,5 +152,5 @@ const banner = (
   );
 };
 
-banner('banner-1920x384', 1920, 384, 9);
-banner('banner-1600x480', 1600, 480, 6);
+banner('banner-2144x256', 2144, 256, 13);
+banner('banner-mobile-2160x256', 2160, 256, 13);
