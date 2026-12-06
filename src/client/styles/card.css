@@ -1,0 +1,283 @@
+/* The feed card (splash.html). Ported from proto/ui/final/style.css. */
+
+/* --- the feed card ---------------------------------------------------------- */
+/* 512px tall, 288 to 880 wide, no scrolling. Everything that matters is inside
+   the plate mark, which ends at 420px; only the imprint sits below it. */
+
+.card {
+  height: 100vh;
+  max-height: 512px;
+  padding: 8px 8px 0;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.card-plate {
+  position: relative;
+  height: 412px;
+  border: 2px solid var(--ink);
+  background: var(--paper-plate);
+  padding: 9px 14px 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: 'head' 'titles' 'figs' 'foot';
+}
+.card-plate::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+
+.card-head {
+  grid-area: head;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  column-gap: 10px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--ink);
+}
+.card-no {
+  font: var(--t-body)/1.25 var(--caps);
+  white-space: nowrap;
+}
+.card-date {
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.card-weekday {
+  display: none;
+}
+
+.card-titles {
+  grid-area: titles;
+  padding-top: 2px;
+}
+.card-title {
+  font-size: var(--t-title);
+  line-height: 1.1;
+}
+.card-form {
+  font-style: italic;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.card-figs {
+  grid-area: figs;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 2px;
+  padding-top: 2px;
+}
+.card-fig {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  text-align: center;
+}
+/* The drawing fills whatever the card can spare, standing on its caption. */
+.card-art {
+  position: relative;
+  min-height: 0;
+  margin: 0 -8%;
+}
+.card-fig:nth-child(2) .card-art {
+  margin-bottom: 10px;
+}
+.card-art .specimen {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: contain;
+  object-position: center bottom;
+}
+.card-fig figcaption {
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.15;
+}
+
+.card-foot {
+  grid-area: foot;
+  display: grid;
+  row-gap: 3px;
+  padding-top: 4px;
+}
+.card-foot .btn {
+  width: 100%;
+  margin-top: 3px;
+}
+
+/* The eight latest fates: what was eaten, with its mark in the corner, and a
+   line naming whoever went last. */
+.lately {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: end;
+  border-top: 1px solid var(--rule);
+  padding-top: 2px;
+}
+.lately-label {
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.2;
+  padding-bottom: 3px;
+}
+.fates {
+  display: flex;
+  min-width: 0;
+}
+.fate {
+  position: relative;
+  flex: 0 1 34px;
+  min-width: 0;
+}
+.fate .mark {
+  position: absolute;
+}
+.fate .mark--stamp {
+  width: 40%;
+  height: auto;
+  right: -2%;
+  bottom: 2%;
+}
+.fate .mark--tick {
+  width: 38%;
+  height: auto;
+  right: -2%;
+  bottom: 3%;
+}
+.lately-who {
+  grid-column: 1 / -1;
+  font-size: var(--t-small);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An earlier day: the plate is shown revealed, and the door to today is under it. */
+.card--old .card-art .mark {
+  position: absolute;
+}
+.card--old .card-art .mark--stamp {
+  width: 44px;
+  height: 44px;
+  left: 50%;
+  top: 14%;
+  margin-left: -22px;
+  opacity: 0.94;
+}
+.card--old .card-art .mark--tick {
+  width: 34px;
+  height: 34px;
+  left: 50%;
+  top: 22%;
+  margin-left: 18px;
+}
+.card-form--rule {
+  font-style: normal;
+  font-size: var(--t-lead);
+  line-height: 1.2;
+}
+.card-result {
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.25;
+}
+.card-door {
+  font-style: italic;
+  line-height: 1.2;
+  border-top: 1px solid var(--rule);
+  padding-top: 3px;
+}
+
+/* A wide card is an opened spread: the plate on the left, the letterpress on
+   the right. */
+@media (min-width: 600px) {
+  .card-plate {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas: 'figs head' 'figs titles' 'figs foot';
+    column-gap: 22px;
+    padding: 14px 22px 16px 16px;
+  }
+  /* Three figures composed on the plate: two above, one below between them. */
+  .card-figs {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    border-right: 1px solid var(--ink);
+    padding: 0 14px 0 0;
+  }
+  .card-art,
+  .card-fig:nth-child(2) .card-art {
+    margin: 0;
+  }
+  .card-fig:nth-child(1) {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+  .card-fig:nth-child(2) {
+    grid-area: 2 / 2 / 3 / 4;
+  }
+  .card-fig:nth-child(3) {
+    grid-area: 1 / 3 / 2 / 5;
+  }
+  .card-weekday {
+    display: inline;
+  }
+  .card-titles {
+    padding-top: 10px;
+  }
+  .card-title {
+    font-size: clamp(34px, 5.6vw, 46px);
+  }
+  .card-form {
+    font-size: var(--t-head);
+    margin-top: 4px;
+  }
+  .card-form--rule {
+    font-size: 22px;
+  }
+  .card-result {
+    font-size: var(--t-body);
+    margin-top: 4px;
+  }
+  .card-foot {
+    align-self: end;
+    row-gap: 8px;
+  }
+  .lately {
+    padding-top: 8px;
+  }
+  .fate {
+    flex-basis: 40px;
+  }
+  .card-door {
+    padding-top: 8px;
+  }
+}
+
+/* The feed card is the post itself: it never scrolls, taps only, and lets
+   the feed scroll past it. */
+html:has(body.splash),
+body.splash {
+  overflow: hidden;
+  overscroll-behavior: auto;
+  touch-action: pan-y;
+}
+.card--bare .card-plate {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'titles' 'figs' 'foot';
+}

@@ -1,15 +1,57 @@
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="en" data-entry="game">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <meta name="color-scheme" content="light" />
     <title>Probably Edible</title>
+    <link
+      rel="preload"
+      href="/fonts/fell-regular.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/fell-italic.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/fell-sc.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/aurore.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
   </head>
-  <body class="h-full">
-    <div id="root" class="h-full"></div>
+  <body class="game">
+    <div id="root">
+      <!-- What shows before the script runs: the paper, the running head and
+           one line of print. The game replaces it as soon as it starts. -->
+      <div id="app" data-screen="loading">
+        <main class="page page--notice">
+          <header class="runhead">
+            <h1 class="runhead-title">Probably Edible</h1>
+          </header>
+          <section class="notice" aria-live="polite">
+            <p class="notice-line">Gathering the patch.</p>
+          </section>
+        </main>
+      </div>
+    </div>
     <script type="module" src="game.tsx"></script>
   </body>
 </html>

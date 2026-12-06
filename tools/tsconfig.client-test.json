@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "outDir": "../dist/types/client-test",
+    "tsBuildInfoFile": "../dist/types/client-test/tsconfig.tsbuildinfo",
+    "rootDir": "../src"
+  },
+  "include": [
+    "../src/client/**/*.test.ts",
+    "../src/client/words.ts",
+    "../src/client/api.ts",
+    "../src/client/local.ts",
+    "../src/client/view/model.ts",
+    "../src/client/copy/*.ts",
+    "../src/client/art/key.ts",
+    "../src/client/art/gen.ts",
+    "../src/client/art/geom.ts",
+    "../src/client/art/parts.ts",
+    "../src/shared/**/*.ts"
+  ],
+  "exclude": ["../src/shared/**/*.test.ts"]
+}

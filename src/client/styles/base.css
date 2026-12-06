@@ -1,0 +1,402 @@
+/* Probably Edible: the shared print. Faces, tokens, base, marks, buttons and
+   the tally: what both the feed card and the expanded page use. Ported from
+   proto/ui/final/style.css (the approved reference); NOTES.md there has the
+   tokens and the reasons. */
+
+/* --- faces ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: 'Fell';
+  src: url('/fonts/fell-regular.woff2') format('woff2');
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Fell';
+  src: url('/fonts/fell-italic.woff2') format('woff2');
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Fell SC';
+  src: url('/fonts/fell-sc.woff2') format('woff2');
+  font-display: block;
+}
+@font-face {
+  font-family: 'Aurore';
+  src: url('/fonts/aurore.woff2') format('woff2');
+  font-display: block;
+}
+
+/* --- tokens ----------------------------------------------------------------- */
+
+:root {
+  /* paper */
+  --paper: #f0e8d5; /* the page */
+  --paper-plate: #f5eedd; /* inside a plate mark, a breath lighter */
+  --paper-slip: #f9f4e6; /* other stock: the erratum slip, tags, an active blank */
+
+  /* ink */
+  --ink: #2b2017; /* sepia print: 13.0:1 on paper */
+  --ink-soft: #5a4836; /* captions and asides: 7.1:1 */
+  --ink-faint: #8f7d63; /* never for words: hairlines under tappable words */
+  --rule: #bfae90; /* hairlines between table rows */
+  --pen: #27242c; /* iron-gall handwriting: 12.5:1 */
+  --pencil: #57534d; /* graphite: line numbers, tally gates, bar notes: 6.3:1 */
+
+  /* the one accent, and the two fates */
+  --vermilion: #b32f18; /* death, and the one primary button: 5.2:1; slip on it 5.7:1 */
+  --stamp: #17130f; /* the pressed cross */
+  --tick: #2e6a3e; /* the fountain-pen tick, the only green */
+
+  /* faces */
+  --print: 'Fell', 'Iowan Old Style', Georgia, serif;
+  --caps: 'Fell SC', 'Fell', Georgia, serif;
+  --hand: 'Aurore', 'Bradley Hand', cursive;
+
+  /* print sizes */
+  --t-small: 15px; /* floor for print */
+  --t-body: 16px;
+  --t-lead: 18px;
+  --t-head: 20px;
+  --t-rule: 28px; /* a rule sentence set large */
+  --t-fate: 30px; /* "You lived." on the account */
+  --t-title: 34px; /* the feed-card title */
+
+  /* handwriting sizes: it reads small, so its floor is 17px */
+  --h-small: 17px; /* line numbers, bar notes, "you" */
+  --h-note: 18px; /* the remark under a death or a call */
+  --h-body: 20px; /* signatures, points, figures written in */
+  --h-large: 26px; /* the margin note, words in a blank */
+  --h-fate: 32px; /* "You died." */
+  --h-points: 40px; /* "+4" beside the tick */
+
+  /* measure */
+  --gutter: 12px;
+  --tap: 44px;
+}
+
+/* --- base ------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--t-body)/1.32 var(--print);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+h1,
+h2,
+h3,
+p,
+ol,
+ul,
+dl,
+dd,
+figure {
+  margin: 0;
+  padding: 0;
+  font-weight: normal;
+}
+ol,
+ul {
+  list-style: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.sorts {
+  position: absolute;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The drawings are fixed art. They sit on the paper like ink: multiply. */
+.specimen {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 200 / 240;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* --- marks ------------------------------------------------------------------ */
+
+.mark {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex: none;
+}
+.mark--stamp {
+  color: var(--stamp);
+  fill: currentColor;
+  transform: rotate(-7deg);
+  mix-blend-mode: multiply;
+}
+.mark--tick {
+  color: var(--tick);
+}
+/* Only the large stamps are worn; a 15px one is too small to show it. */
+.mark--worn {
+  filter: url(#worn);
+}
+
+/* Pay as bare dots in running text. On the plate the dots sit on a tag. */
+.dots {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+  position: relative;
+  top: -1px;
+}
+.dot {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+}
+.dot--on {
+  background: var(--ink);
+}
+
+/* A figure or a name written in by hand, inside a printed line. */
+.num {
+  font: normal var(--h-body)/1 var(--hand);
+  color: var(--pen);
+}
+.signed {
+  font: normal var(--h-body)/1 var(--hand);
+  color: var(--pen);
+  white-space: nowrap;
+}
+
+.fig-ref {
+  font-family: var(--caps);
+}
+.fate-word--died,
+.deadly {
+  color: var(--vermilion);
+}
+
+/* The one selection mark: a pen loop round the chosen words. */
+.pen-ring {
+  position: absolute;
+  left: -9px;
+  top: -4px;
+  width: calc(100% + 18px);
+  height: calc(100% + 8px);
+  color: var(--pen);
+  overflow: visible;
+  pointer-events: none;
+}
+.pen-ring path {
+  stroke-width: 1.8px;
+}
+
+.hit {
+  text-decoration: underline;
+  text-decoration-color: var(--pen);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+.struck {
+  text-decoration: line-through;
+  text-decoration-color: var(--pen);
+  text-decoration-thickness: 1.5px;
+}
+
+/* --- buttons ---------------------------------------------------------------- */
+
+/* A button is a printed label: square, flat, with a rule inside the edge. */
+.btn {
+  position: relative;
+  min-height: 50px;
+  padding: 0 12px;
+  font: var(--t-head)/1.1 var(--caps);
+  text-align: center;
+}
+.btn::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  pointer-events: none;
+}
+
+.btn--primary {
+  background: var(--vermilion);
+  color: var(--paper-slip);
+}
+.btn--primary:active {
+  background: #9c2812;
+}
+
+.btn--plain {
+  border: 1px solid var(--ink);
+  font: italic var(--t-lead)/1.1 var(--print);
+}
+.btn--plain::after {
+  border-color: var(--ink-faint);
+}
+.btn--plain:active {
+  background: var(--paper-plate);
+}
+
+/* An action that cannot be taken yet is not drawn as a button at all. Its
+   place holds a line of print saying what is wanted first. */
+.btn:disabled {
+  background: none;
+  border: 0;
+  color: var(--ink-soft);
+  font: italic var(--t-body)/1.15 var(--print);
+}
+.btn:disabled::after {
+  display: none;
+}
+
+/* The quietest control: words with a hairline under them. Anything tappable
+   that is not a boxed button or a figure is marked this way. */
+.btn-text {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: 0 6px;
+  font: italic var(--t-body)/1.2 var(--print);
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--ink-faint);
+  text-underline-offset: 4px;
+}
+
+/* --- the tally ------------------------------------------------------------- */
+/* The keeper's running count: printed words, pencilled gates, figures written
+   in, and the earlier counts of theories struck through. */
+
+.tally {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  font-style: italic;
+  line-height: 1.25;
+}
+.tally-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+.tally-item--dead,
+.tally-item--dead .num {
+  color: var(--vermilion);
+}
+.tally-was {
+  position: relative;
+  margin-right: 2px;
+  color: var(--pencil);
+  font-size: var(--h-note);
+  text-decoration: none;
+}
+/* The keeper strikes an old count with a pencil stroke across the figure,
+   on a slant, so it never hides in the crossbar of a 4 or a 7. */
+.tally-was::after {
+  content: '';
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  top: 52%;
+  height: 1.4px;
+  background: var(--pencil);
+  transform: rotate(-16deg);
+  pointer-events: none;
+}
+.gates {
+  flex: none;
+  align-self: center;
+  overflow: visible;
+}
+.gates path {
+  fill: none;
+  stroke: var(--pencil);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+/* The imprint: the book's one line of small print at the foot. */
+.imprint {
+  padding: 7px 10px 0;
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.25;
+  color: var(--ink-soft);
+  text-wrap: balance;
+}
+
+/* A heading that focus is moved to after a change of screen: it is where the
+   reader is, not something to press, so it carries no ring. */
+[data-focus='heading']:focus {
+  outline: none;
+}
+
+/* Room for a tally that has not been read yet, so nothing jumps. */
+.tally--wait {
+  min-height: 1.25em;
+}
+.lately-wait {
+  font-style: italic;
+  color: var(--ink-soft);
+}
+
+/* The share line focus moves to once Share is tapped: words to read, not a
+   control, so no ring either. */
+[data-focus='line']:focus {
+  outline: none;
+}

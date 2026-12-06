@@ -1,15 +1,44 @@
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="en" data-entry="splash">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <meta name="color-scheme" content="light" />
     <title>Probably Edible</title>
+    <link
+      rel="preload"
+      href="/fonts/fell-regular.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/fell-italic.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/fell-sc.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/aurore.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
   </head>
-  <body class="h-full">
-    <div id="root" class="h-full"></div>
-    <script type="module" src="splash.tsx"></script>
+  <body class="splash">
+    <div id="root"></div>
+    <script type="module" src="splash.ts"></script>
   </body>
 </html>

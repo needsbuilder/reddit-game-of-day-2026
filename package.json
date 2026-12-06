@@ -1,6 +1,6 @@
 {
   "private": true,
-  "name": "probably-edible",
+  "name": "probably-edible-game",
   "version": "0.0.0",
   "license": "BSD-3-Clause",
   "type": "module",
@@ -39,6 +39,7 @@
     "eslint-plugin-react-refresh": "0.5.7",
     "globals": "17.14.0",
     "prettier": "3.9.10",
+    "puppeteer-core": "25.18.1",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",
