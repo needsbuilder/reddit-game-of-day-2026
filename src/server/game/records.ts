@@ -9,6 +9,7 @@ import type { Rule, Tier } from '../../shared/rules.ts';
 import { SPECIES_COUNT } from '../../shared/species.ts';
 import { MIN_SALT_LENGTH, parseHand } from '../engine/index.ts';
 import type { Fold } from '../engine/index.ts';
+import { AS_APP_COOLDOWN_MS } from './keys.ts';
 
 /** JSON.parse that answers null instead of throwing. */
 export const parseJson = (text: string | undefined): unknown => {
@@ -56,6 +57,47 @@ export const parseSittingRecord = (
     return null;
   }
   return { flush, hand, at };
+};
+
+// --- the share -------------------------------------------------------------------
+
+/**
+ * A share mark (sit:{d} sh:{uid}) as the player should see it. The mark is
+ * 'pending:{ms}' while the reply is being posted, then the reply's id, or
+ * SHARE_GONE once the reply has been deleted. A reply that was started and
+ * never recorded counts as made once its request must be over: nobody can say
+ * whether Reddit took it, and a second reply is worse than none (share.ts).
+ */
+export const SHARE_PENDING_MS = 60_000;
+
+/** The share mark of a reply that was deleted: the day's share stays spent. */
+export const SHARE_GONE = 'gone';
+
+export const shareStanding = (
+  mark: string | undefined,
+  now: number
+): 'none' | 'in-flight' | 'shared' => {
+  if (mark === undefined) return 'none';
+  if (!mark.startsWith('pending:')) return 'shared';
+  const since = Number(mark.slice('pending:'.length));
+  return Number.isFinite(since) && now - since < SHARE_PENDING_MS
+    ? 'in-flight'
+    : 'shared';
+};
+
+/**
+ * Whether the as-app cooldown (KEYS.asApp) stands: its value is the instant
+ * it ends. The key expires then too; the value is checked as well (and must
+ * lie within one cooldown of now), so that a key whose expiry was lost cannot
+ * hold shares off for ever.
+ */
+export const asAppCooling = (
+  text: string | undefined,
+  now: number
+): boolean => {
+  if (text === undefined || !/^\d{1,15}$/.test(text)) return false;
+  const until = Number(text);
+  return now < until && until - now <= AS_APP_COOLDOWN_MS;
 };
 
 // --- a cracked flush's page -------------------------------------------------------

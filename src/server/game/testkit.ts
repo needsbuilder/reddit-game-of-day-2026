@@ -3,15 +3,22 @@
 //
 // The game a world hands out is watched. Every answer it gives, every error
 // it throws and every line it logs is checked on the spot for secrets: the
-// rule of any flush that is still open (as a sentence and as JSON) and the
-// installation's salt. So the secrecy test is not one test: it runs under
-// every test that uses a world.
+// rule of any flush that is still open (as a sentence and as JSON), the
+// practice flush's included, and the installation's salt. The one exception
+// is a guest's practice rule in their own finished sitting (answerText). So
+// the secrecy test is not one test: it runs under every test that uses a
+// world.
 
 import assert from 'node:assert/strict';
 import type { PatchState } from '../../shared/api.ts';
 import type { LogEntry } from '../../shared/log.ts';
 import { parseLogEntry } from '../../shared/log.ts';
-import { describeRule, parseRule, ruleKills } from '../../shared/rules.ts';
+import {
+  describeRule,
+  isRecord,
+  parseRule,
+  ruleKills,
+} from '../../shared/rules.ts';
 import type { Rule } from '../../shared/rules.ts';
 import { SPECIES_COUNT } from '../../shared/species.ts';
 import {
@@ -66,7 +73,8 @@ const canonical = (rule: Rule): string => JSON.stringify(parseRule(rule));
 
 // Every rule that is public by now: stored pages of any day, and the last
 // flush of a day that is over (the Field Guide tells those). The practice
-// flush's rule is never told.
+// flush's rule is told nowhere but in a finished guest sitting, which
+// answerText takes out before this is looked at.
 const secretsOf = (world: World): { sentences: string[]; jsons: string[] } => {
   const { store } = world;
   const launch = store.peekHash(KEYS.cfg)['launch'];
@@ -131,6 +139,29 @@ export const assertNoSecrets = (
   }
 };
 
+/**
+ * An answer as JSON, with the one secret that may be in it taken out: a
+ * guest's practice rule, which their sitting tells (sitting.practiceRule)
+ * once it is over. Anywhere else, or any sooner, it fails: a practice rule
+ * that is not null on a player's sitting or on a guest who can still eat.
+ */
+export const answerText = (out: unknown, what: string): string =>
+  JSON.stringify(
+    out,
+    function (this: unknown, key: string, value: unknown): unknown {
+      if (key !== 'practiceRule') return value;
+      // `this` is the object that holds the key: the sitting.
+      const over =
+        isRecord(this) &&
+        this['practice'] === true &&
+        (this['dead'] === true || this['bitesLeft'] === 0);
+      if (!over) {
+        assert.equal(value, null, `${what} tells a practice rule too soon`);
+      }
+      return undefined;
+    }
+  ) ?? '';
+
 const watched = (world: World, inner: Game): Game => {
   const check = async <T>(what: string, work: Promise<T>): Promise<T> => {
     const before = world.logs.length;
@@ -138,7 +169,7 @@ const watched = (world: World, inner: Game): Game => {
       const out = await work;
       assertNoSecrets(
         world,
-        JSON.stringify(out) ?? '',
+        answerText(out, `the answer of ${what}`),
         `the answer of ${what}`
       );
       return out;
@@ -168,6 +199,10 @@ const watched = (world: World, inner: Game): Game => {
     ensureInstalled: (now) =>
       check('ensureInstalled', inner.ensureInstalled(now)),
     openTestPost: (now) => check('openTestPost', inner.openTestPost(now)),
+    postDeleted: (now, postId) =>
+      check('postDeleted', inner.postDeleted(now, postId)),
+    commentDeleted: (now, deleted) =>
+      check('commentDeleted', inner.commentDeleted(now, deleted)),
   };
 };
 

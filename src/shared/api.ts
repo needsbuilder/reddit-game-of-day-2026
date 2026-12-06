@@ -66,6 +66,8 @@ export type LogLine =
       standingBefore: number;
       /** The guess, when it was wrong. A correct call never shows its rule. */
       struck: StruckRule | null;
+      /** What a wrong call took out of the caller's bank, else 0. */
+      lost: number;
       ts: number;
     };
 
@@ -145,11 +147,45 @@ export type SittingState = {
   lost: number;
   /** The day's score: banked + callPay. */
   points: number;
-  /** "The patch was cracked while you were chewing." No call is possible. */
+  /**
+   * The sitting's flush is cracked: no call is possible any more. The client
+   * says "cracked while you were chewing" only when this holds and the
+   * sitting has not called.
+   */
   flushCracked: boolean;
+  /**
+   * Whose line cracked the sitting's flush: 'you' when the Log line that
+   * left one theory standing is this viewer's own (a tasting, or a wrong
+   * call that struck the last but one), 'other' for anyone else (or when the
+   * store closed it before the fold could tell), null while the flush
+   * stands. Read off the sitting's own flush, so it holds after a reload and
+   * after the next flush opens. A guest's practice sitting follows the same
+   * rule with their own bites.
+   */
+  crackedBy: 'you' | 'other' | null;
   canCall: boolean;
+  /**
+   * Theories standing when this sitting's call was made (the call line's
+   * standingBefore); null until then. It does not change when the flush
+   * cracks afterwards.
+   */
+  callStanding: number | null;
+  /**
+   * A guest's practice rule, told once their practice sitting is over (dead,
+   * or no bites left). Always null for a player and while the guest can
+   * still eat. The practice flush says nothing about a real one.
+   */
+  practiceRule: { rule: Rule; sentence: string } | null;
   /** Has replied under the pinned comment today. */
   shared: boolean;
+  /**
+   * The Share button may be offered: a logged-in player with something to
+   * share (a bite or a call), not shared yet, no reply of theirs being
+   * posted right now, today's pinned comment is up, and Reddit is not
+   * currently posting replies under the app's name instead of the player's
+   * (see ShareOutcome 'not-as-you'). Always false for a guest.
+   */
+  canShare: boolean;
 };
 
 export type StreakState = {
@@ -291,6 +327,15 @@ export type CallResponse =
  * 'in-flight': a reply of theirs is being posted right now. 'already-shared'
  * also covers a reply that was started and never confirmed: one reply a day
  * at most, never two.
+ * 'not-as-you': Reddit posted the reply under the app's name rather than the
+ * player's (it does so until the player, or the app, may post for them), so
+ * the server deleted it at once (should that fail, a later tick deletes it).
+ * Nothing stays posted, the day's share is still unspent, and
+ * sitting.canShare reads false for everyone for six hours (meanwhile
+ * POST /api/share answers 'not-as-you' without trying, so the verdict does
+ * not say whether this tap posted anything): hide the button and say what is
+ * true either way, "Reddit would only post it under the game's name just
+ * now, so nothing of yours is up. It can be shared later."
  */
 export type ShareOutcome = {
   verdict:
@@ -299,7 +344,8 @@ export type ShareOutcome = {
     | 'in-flight'
     | 'login-required'
     | 'nothing-to-share'
-    | 'no-thread';
+    | 'no-thread'
+    | 'not-as-you';
 };
 
 export type ShareResponse =

@@ -5,6 +5,11 @@
 // well. What is expected is that it comes out even: when the dust has
 // settled, every number the game shows is what the Logs say, and nothing was
 // made twice.
+//
+// About two seconds as it stands. For a deeper run, FUZZ_SEEDS=100 runs every
+// case with that many seeds (about fifteen seconds; what the old scratch
+// sweep ran):
+//   FUZZ_SEEDS=100 node --experimental-strip-types --test src/server/game/fuzz.test.ts
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -371,18 +376,36 @@ const run = async (seed: number, rate: number, longest: number) => {
   return chaos.failed;
 };
 
+// How many seeds a case runs: `usual`, or FUZZ_SEEDS when it is set.
+const seeds = (usual: number): number => {
+  const asked = Number(process.env['FUZZ_SEEDS']);
+  return Number.isSafeInteger(asked) && asked > 0 ? asked : usual;
+};
+
 test('three days of everything at once, with a store that behaves', async () => {
-  for (let seed = 1; seed <= 12; seed++) await run(seed, 0, 1);
+  for (let seed = 1; seed <= seeds(12); seed++) await run(seed, 0, 1);
 });
 
 test('three days of everything at once, with single failures', async () => {
   let failed = 0;
-  for (let seed = 1; seed <= 16; seed++) failed += await run(seed, 0.03, 1);
+  for (let seed = 1; seed <= seeds(16); seed++) {
+    failed += await run(seed, 0.03, 1);
+  }
   assert.ok(failed > 200, `only ${failed} failures`);
 });
 
 test('three days of everything at once, with the store out in bursts', async () => {
   let failed = 0;
-  for (let seed = 1; seed <= 16; seed++) failed += await run(seed, 0.02, 6);
+  for (let seed = 1; seed <= seeds(16); seed++) {
+    failed += await run(seed, 0.02, 6);
+  }
+  assert.ok(failed > 400, `only ${failed} failures`);
+});
+
+test('three days of everything at once, with the store out for long spells', async () => {
+  let failed = 0;
+  for (let seed = 1; seed <= seeds(8); seed++) {
+    failed += await run(seed, 0.05, 10);
+  }
   assert.ok(failed > 400, `only ${failed} failures`);
 });

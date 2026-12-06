@@ -47,6 +47,12 @@
 //   otdied:{uid}       zset     one per old-timer: member '{d}.{f}', score d,
 //                               for every flush they died in. zAdd is safe to
 //                               repeat and zCard is the count.
+//   strays             hash     comment id -> failed tries: share replies
+//                               Reddit posted under the app's name, that
+//                               could not be deleted on the spot. The tick
+//                               deletes them (share.ts). App comments only,
+//                               so nobody is named; the field goes once the
+//                               comment is gone or given up on.
 //
 // EXPIRE 30 DAYS AFTER THEIR DAY BEGINS (they hold user ids and names)
 //   log:{d}:{f}        hash     n          the seq counter (hIncrBy)
@@ -55,8 +61,11 @@
 //                                          (hSetNX: k names the tasting)
 //   sit:{d}            hash     s:{uid}    the sitting record: flush, hand,
 //                                          when it began. hSetNX: one a day.
-//                               sh:{uid}   the share reply's comment id, or
-//                                          'pending:{ms}' while it is posted
+//                               sh:{uid}   the share reply's comment id,
+//                                          'pending:{ms}' while it is
+//                                          posted, or 'gone' once the reply
+//                                          was deleted (the share stays
+//                                          spent)
 //   names:{d}          hash     u:{uid}    { name, avatar } of a forager
 //                               h:{f}      who won a cracked flush's honours
 //   board:{d}          zset     member uid, score the day's points (and
@@ -82,6 +91,13 @@
 //   lock:{uid}         string   held around one player's eat, call or share,
 //                               and around bringing their numbers up to date
 //
+// EXPIRES IN HOURS
+//   asapp              string   the instant (ms) the as-app cooldown ends,
+//                               set with that expiry: Reddit posted a share
+//                               reply under the app's name, so nobody's
+//                               share is tried until then (share.ts). Names
+//                               nobody.
+//
 // Why the 30 days: an account that is deleted must leave our storage within
 // 30 days and there is no trigger for it, so everything that names a user
 // expires on its own. A cracked flush's page stays (D10); its honours are
@@ -93,6 +109,8 @@ export const KEYS = {
   cfg: 'cfg',
   guide: 'guide',
   oldTimerCounts: 'otdeaths',
+  strays: 'strays',
+  asApp: 'asapp',
   day: (day: number): string => `day:${day}`,
   pages: (day: number): string => `pages:${day}`,
   log: (day: number, flush: number): string => `log:${day}:${flush}`,
@@ -150,6 +168,15 @@ export const NAMES = {
 } as const;
 
 const DAY_MS = 86_400_000;
+
+/**
+ * How long shares stay off for everyone once Reddit has posted one under the
+ * app's name. Long enough not to post and delete a reply for every player
+ * who taps Share in a busy hour, short enough that the button is back the
+ * same day once Reddit posts as the player (the app approved, or consent
+ * given). Six hours.
+ */
+export const AS_APP_COOLDOWN_MS = 6 * 3_600_000;
 
 /** How long anything that names a user is kept. */
 export const KEEP_DAYS = 30;

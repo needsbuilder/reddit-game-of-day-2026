@@ -23,7 +23,13 @@ import {
   parsePostCard,
 } from '../../shared/api.ts';
 import { OLD_TIMERS } from '../../shared/oldtimers.ts';
-import { dateOfDay, flushTier, foldFlush, sittingOf } from '../engine/index.ts';
+import {
+  GUEST_UID,
+  dateOfDay,
+  flushTier,
+  foldFlush,
+  sittingOf,
+} from '../engine/index.ts';
 import type { ViewerId } from '../reddit.ts';
 import { describeError } from './errors.ts';
 import { practiceOf, seatGuest } from './guest.ts';
@@ -41,10 +47,12 @@ import {
 import type { Seat } from './player.ts';
 import {
   NO_TOTALS,
+  asAppCooling,
   parseFace,
   parseHonourNames,
   parsePageRecord,
   parseUserState,
+  shareStanding,
 } from './records.ts';
 import type { PageRecord, UserState } from './records.ts';
 import {
@@ -115,25 +123,6 @@ export const latestPages = async (
 
 const countOf = (text: string | undefined): number =>
   text !== undefined && /^\d{1,9}$/.test(text) ? Number(text) : 0;
-
-/**
- * A share mark as the player should see it. A reply that was started and
- * never recorded counts as made once its request must be over: nobody can say
- * whether Reddit took it, and a second reply is worse than none (play.ts).
- */
-export const SHARE_PENDING_MS = 60_000;
-
-export const shareStanding = (
-  mark: string | undefined,
-  now: number
-): 'none' | 'in-flight' | 'shared' => {
-  if (mark === undefined) return 'none';
-  if (!mark.startsWith('pending:')) return 'shared';
-  const since = Number(mark.slice('pending:'.length));
-  return Number.isFinite(since) && now - since < SHARE_PENDING_MS
-    ? 'in-flight'
-    : 'shared';
-};
 
 // The player's numbers, brought up to date if they are owed anything and the
 // lock can be had. `locked`: the caller holds the player's lock already (an
@@ -209,10 +198,11 @@ export const readFull = async (
   let seat: Seat | null = null;
   let practice: FlushState | null = null;
   if (viewer !== null) {
-    const [found, shareMark, userText] = await Promise.all([
+    const [found, shareMark, userText, cooldown] = await Promise.all([
       readSeat(deps, patch, viewer.uid),
       store.hGet(KEYS.sittings(day), SIT.share(viewer.uid)),
       store.get(KEYS.user(viewer.uid)),
+      store.get(KEYS.asApp),
     ]);
     seat = found;
     let user = parseUserState(userText);
@@ -250,7 +240,11 @@ export const readFull = async (
         closed: seat.closed,
         hand: seat.record.hand,
         uid: viewer.uid,
-        shared: shareStanding(shareMark, req.now) === 'shared',
+        share: shareStanding(shareMark, req.now),
+        // Where the reply would go, and Reddit is not posting replies under
+        // the app's name just now (share.ts).
+        mayShare:
+          meta[DAY.comment] !== undefined && !asAppCooling(cooldown, req.now),
       });
     }
     streak = streakState(user, day);
@@ -265,11 +259,13 @@ export const readFull = async (
         view: guestSeat.view,
         closed: false,
         hand: guestSeat.hand,
+        uid: GUEST_UID,
         sitting: guestSeat.sitting,
         bites: guestSeat.bites,
-        callCorrect: null,
+        call: null,
         mayCall: false,
         shared: false,
+        canShare: false,
       });
     } else {
       const opened = await practiceOf(deps, patch);

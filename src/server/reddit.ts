@@ -43,11 +43,24 @@ export type RedditPort = {
   /** Distinguish and pin a comment of the app's. Safe to repeat. */
   sticky(commentId: string): Promise<void>;
   /**
-   * A reply to a comment on the viewer's behalf. On an app version Reddit has
-   * not approved it is posted from the app account unless the viewer owns the
-   * app, so the text must read correctly under either name.
+   * A reply to a comment on the viewer's behalf (runAs USER). Answers the
+   * reply's id and the name Reddit says it was posted under, or null when
+   * Reddit does not say. Until Reddit has approved the app, or while the
+   * viewer has not let it post for them, the reply can come out under the app
+   * account's name instead: the caller compares `author` with the viewer's
+   * name. Reddit decides who the viewer is from the request; `viewerName` is
+   * for the fake, which has no request.
    */
-  replyAsUser(commentId: string, text: string): Promise<string>;
+  replyAsUser(
+    commentId: string,
+    text: string,
+    viewerName: string
+  ): Promise<{ id: string; author: string | null }>;
+  /**
+   * Delete one of the app account's own comments. Deleting one that is gone
+   * already is not an error. A throw leaves it unknown whether it went.
+   */
+  deleteComment(commentId: string): Promise<void>;
   /** Who is asking, or null for a logged-out visitor. */
   viewer(): Promise<ViewerId | null>;
   /** A user's avatar URL, or null if they have none. May throw. */

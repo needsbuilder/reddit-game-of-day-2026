@@ -165,7 +165,11 @@
 //   play as GUEST_UID from one plate a day, dealt from its opening,
 //     dealHand(foldFlush(practice, []),
 //              { salt: practiceSalt(salt), day, flush: 1, uid: GUEST_UID })
-//   and their bites are judged against its rule and written nowhere.
+//   and their bites are judged against its rule and written nowhere. Once a
+//   guest's practice sitting is over (dead, or no bites left) the practice
+//   rule is told to them (SittingState.practiceRule): it is the one hidden
+//   rule that ever leaves the server while its flush is open, and it says
+//   nothing about any real rule.
 //
 // STALL-BREAKER (optional; the hook is unchanged)
 //   When fold.idle >= STALL_AFTER (player tastings in a row that ruled

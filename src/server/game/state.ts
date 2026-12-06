@@ -1,7 +1,9 @@
 // Turning what the server knows into what a client may see: the PatchState.
 // Everything here is pure. It is given folds, stored pages and names, and
 // returns plain JSON. The only rules that pass through are the ones already
-// public: a cracked flush's survivor and a wrong call's struck guess.
+// public: a cracked flush's survivor, a wrong call's struck guess, and a
+// guest's practice rule once their practice sitting is over (the practice
+// flush is drawn apart from every real one and says nothing about them).
 
 import type {
   Bite,
@@ -14,14 +16,21 @@ import type {
 } from '../../shared/api.ts';
 import { bitesLeft, dayPoints } from '../../shared/log.ts';
 import type { LogEntry, Sitting, Step } from '../../shared/log.ts';
-import { describeRule, tierAnnouncement } from '../../shared/rules.ts';
+import {
+  copyRule,
+  describeRule,
+  tierAnnouncement,
+} from '../../shared/rules.ts';
 import { FIRST_PLAYER_SEQ, eatPay, sittingOf } from '../engine/index.ts';
 import type { Fold } from '../engine/index.ts';
 import type { FlushView } from './patch.ts';
 import type { HonourNames, PageRecord, UserState } from './records.ts';
 
-/** One Log entry and what it did, as the client sees it. */
-export const lineOf = (entry: LogEntry, step: Step): LogLine => {
+/**
+ * One Log entry and what it did, as the client sees it. `lost`: what a wrong
+ * call took out of the caller's bank (0 for anything else).
+ */
+export const lineOf = (entry: LogEntry, step: Step, lost: number): LogLine => {
   const { seq, ts } = entry;
   const who = { ...entry.who };
   const { standingBefore, eliminated, pay } = step;
@@ -49,6 +58,7 @@ export const lineOf = (entry: LogEntry, step: Step): LogLine => {
     struck: entry.correct
       ? null
       : { rule: entry.rule, sentence: describeRule(entry.rule) },
+    lost: entry.correct ? 0 : lost,
     ts,
   };
 };
@@ -59,7 +69,14 @@ export const linesOf = (fold: Fold): LogLine[] => {
   for (const [i, entry] of fold.entries.entries()) {
     const step = fold.steps[i];
     if (step === undefined || step.voided) continue;
-    lines.push(lineOf(entry, step));
+    // A forager makes at most one call that stands, the stake is taken by
+    // it and by nothing else, and nothing is banked after it: so what their
+    // sitting has lost is what this call took.
+    const lost =
+      entry.kind === 'call' && !entry.correct
+        ? sittingOf(fold, entry.who.uid).lost
+        : 0;
+    lines.push(lineOf(entry, step, lost));
   }
   return lines;
 };
@@ -151,13 +168,41 @@ export const bitesOf = (fold: Fold, uid: string): Bite[] => {
   return bites;
 };
 
-// Whether a player's call was right. null if they have not called.
-const callOf = (fold: Fold, uid: string): boolean | null => {
+/**
+ * A forager's call that stands: whether it was right and how many theories
+ * stood when it was made (Step.standingBefore, fixed in seq order, so it
+ * does not move when the flush cracks afterwards). null if they have not
+ * called.
+ */
+export const callOf = (
+  fold: Fold,
+  uid: string
+): { correct: boolean; standing: number } | null => {
   for (const [i, entry] of fold.entries.entries()) {
     if (entry.kind !== 'call' || entry.who.uid !== uid) continue;
-    if (fold.steps[i]?.voided === false) return entry.correct;
+    const step = fold.steps[i];
+    if (step !== undefined && !step.voided) {
+      return { correct: entry.correct, standing: step.standingBefore };
+    }
   }
   return null;
+};
+
+/**
+ * Whose line cracked a flush, as `uid` should be told: 'you' when the entry
+ * after which exactly one theory stood is theirs, 'other' when it is anyone
+ * else's or the flush is closed (`closed`) without its fold saying how, null
+ * while it stands.
+ */
+export const crackedByOf = (
+  fold: Fold,
+  closed: boolean,
+  uid: string
+): 'you' | 'other' | null => {
+  const at = fold.crackedAt;
+  if (at === null) return closed || fold.cracked ? 'other' : null;
+  const entry = fold.entries.find((e) => e.seq === at.seq);
+  return entry?.who.uid === uid ? 'you' : 'other';
 };
 
 /** A sitting as the client sees it, from its parts. */
@@ -168,14 +213,21 @@ export const sittingState = (args: {
   /** The flush has a stored page (it may be closed before this fold says so). */
   closed: boolean;
   hand: readonly number[];
+  /** Whose sitting it is in the fold: the player's uid, or GUEST_UID. */
+  uid: string;
   sitting: Sitting;
   bites: Bite[];
-  callCorrect: boolean | null;
+  call: { correct: boolean; standing: number } | null;
   mayCall: boolean;
   shared: boolean;
+  canShare: boolean;
 }): SittingState => {
   const { view, sitting } = args;
   const flushCracked = args.closed || view.fold.cracked;
+  const left = bitesLeft(sitting);
+  // A guest is told the practice rule once there is nothing left to eat.
+  const over = sitting.dead || left === 0;
+  const rule = view.opened.rule;
   return {
     practice: args.practice,
     flush: view.flush,
@@ -183,43 +235,61 @@ export const sittingState = (args: {
     hand: [...args.hand],
     dots: args.hand.map((id) => eatPay(id, view.fold.standing)),
     bites: args.bites,
-    bitesLeft: bitesLeft(sitting),
+    bitesLeft: left,
     dead: sitting.dead,
     called: sitting.called,
-    callCorrect: args.callCorrect,
+    callCorrect: args.call?.correct ?? null,
     banked: sitting.banked,
     callPay: sitting.callPay,
     lost: sitting.lost,
     points: dayPoints(sitting),
     flushCracked,
+    crackedBy: crackedByOf(view.fold, args.closed, args.uid),
     canCall:
       args.mayCall &&
       !sitting.called &&
       !flushCracked &&
       sitting.eaten.length > 0,
+    callStanding: args.call?.standing ?? null,
+    practiceRule:
+      args.practice && over
+        ? { rule: copyRule(rule), sentence: describeRule(rule) }
+        : null,
     shared: args.shared,
+    canShare: !args.practice && args.canShare,
   };
 };
 
-/** A logged-in player's sitting, read off the fold of its flush. */
+/**
+ * A logged-in player's sitting, read off the fold of its flush. `share` is
+ * where their share stands: 'none' (not tried), 'in-flight', or 'shared'.
+ * `mayShare`: the rest of what offering the button takes (today's pinned
+ * comment is up and no as-app cooldown stands).
+ */
 export const playerSittingState = (args: {
   view: FlushView;
   closed: boolean;
   hand: readonly number[];
   uid: string;
-  shared: boolean;
-}): SittingState =>
-  sittingState({
+  share: 'none' | 'in-flight' | 'shared';
+  mayShare: boolean;
+}): SittingState => {
+  const sitting = sittingOf(args.view.fold, args.uid);
+  const something = sitting.eaten.length > 0 || sitting.called;
+  return sittingState({
     practice: false,
     view: args.view,
     closed: args.closed,
     hand: args.hand,
-    sitting: sittingOf(args.view.fold, args.uid),
+    uid: args.uid,
+    sitting,
     bites: bitesOf(args.view.fold, args.uid),
-    callCorrect: callOf(args.view.fold, args.uid),
+    call: callOf(args.view.fold, args.uid),
     mayCall: true,
-    shared: args.shared,
+    shared: args.share === 'shared',
+    canShare: something && args.share === 'none' && args.mayShare,
   });
+};
 
 /** The streak and lifetime numbers, as they read on `day`. */
 export const streakState = (user: UserState, day: number): StreakState => ({

@@ -4,12 +4,18 @@ import type { NewPost, RedditPort, ViewerId } from './reddit.ts';
 
 export type FakePost = NewPost & { id: string };
 
+/** The name the fake app account posts under. */
+export const FAKE_APP_NAME = 'probably-edible-game';
+
 export type FakeComment = {
   id: string;
   /** The post or comment it hangs under. */
   parent: string;
   text: string;
+  /** Asked for as the viewer (runAs USER). */
   asUser: boolean;
+  /** The name it was posted under: the viewer's, or FAKE_APP_NAME. */
+  author: string;
   sticky: boolean;
 };
 
@@ -20,6 +26,7 @@ type Op =
   | 'findComment'
   | 'sticky'
   | 'replyAsUser'
+  | 'deleteComment'
   | 'snoovatar';
 
 const urlOf = (id: string): string =>
@@ -27,7 +34,10 @@ const urlOf = (id: string): string =>
 
 export type FakeReddit = RedditPort & {
   posts: FakePost[];
+  /** The comments that exist. A deleted one leaves this list. */
   comments: FakeComment[];
+  /** The ids of the comments deleted, in order. */
+  deleted: string[];
   /** Make the next `times` calls of an operation throw before doing anything. */
   failNext(op: Op, times?: number): void;
   /**
@@ -37,11 +47,19 @@ export type FakeReddit = RedditPort & {
   acceptThenFail(op: Op, times?: number): void;
   /** Who viewer() answers with. */
   signIn(viewer: ViewerId | null): void;
+  /**
+   * While on, replies asked for as the viewer come back posted under the app
+   * account's name, as Reddit does before the app is approved.
+   */
+  setRepliesAsApp(on: boolean): void;
 };
 
 export const createFakeReddit = (): FakeReddit => {
   const posts: FakePost[] = [];
   const comments: FakeComment[] = [];
+  const deleted: string[] = [];
+  let made = 0;
+  let asApp = false;
   const failing = new Map<Op, number>();
   const lost = new Map<Op, number>();
   let current: ViewerId | null = null;
@@ -67,6 +85,7 @@ export const createFakeReddit = (): FakeReddit => {
   return {
     posts,
     comments,
+    deleted,
     failNext: (op, times = 1) => {
       failing.set(op, times);
     },
@@ -75,6 +94,9 @@ export const createFakeReddit = (): FakeReddit => {
     },
     signIn: (viewer) => {
       current = viewer;
+    },
+    setRepliesAsApp: (on) => {
+      asApp = on;
     },
 
     createPost: async (post) => {
@@ -91,8 +113,16 @@ export const createFakeReddit = (): FakeReddit => {
     },
     comment: async (postId, text) => {
       await step('comment');
-      const id = `t1_comment${comments.length + 1}`;
-      comments.push({ id, parent: postId, text, asUser: false, sticky: false });
+      made += 1;
+      const id = `t1_comment${made}`;
+      comments.push({
+        id,
+        parent: postId,
+        text,
+        asUser: false,
+        author: FAKE_APP_NAME,
+        sticky: false,
+      });
       answer('comment');
       return id;
     },
@@ -109,18 +139,33 @@ export const createFakeReddit = (): FakeReddit => {
       if (comment === undefined) throw new Error('no such comment');
       comment.sticky = true;
     },
-    replyAsUser: async (commentId, text) => {
+    replyAsUser: async (commentId, text, viewerName) => {
       await step('replyAsUser');
-      const id = `t1_comment${comments.length + 1}`;
+      made += 1;
+      const id = `t1_comment${made}`;
+      const author = asApp ? FAKE_APP_NAME : viewerName;
       comments.push({
         id,
         parent: commentId,
         text,
         asUser: true,
+        author,
         sticky: false,
       });
       answer('replyAsUser');
-      return id;
+      return { id, author };
+    },
+    deleteComment: async (commentId) => {
+      await step('deleteComment');
+      const at = comments.findIndex((c) => c.id === commentId);
+      const comment = comments[at];
+      if (comment !== undefined) {
+        // The app can delete only what was posted under its own name.
+        if (comment.author !== FAKE_APP_NAME) throw new Error('not yours');
+        comments.splice(at, 1);
+        deleted.push(commentId);
+      }
+      answer('deleteComment');
     },
     viewer: async () => {
       await Promise.resolve();

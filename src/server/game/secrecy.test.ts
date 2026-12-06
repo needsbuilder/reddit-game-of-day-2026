@@ -6,15 +6,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describeRule, parseRule, ruleKills } from '../../shared/rules.ts';
-import { theoryRules } from '../engine/index.ts';
+import { parseOpenedFlush, theoryRules } from '../engine/index.ts';
 import { describeError } from './errors.ts';
 import { createGame } from './index.ts';
 import { DAY, KEYS } from './keys.ts';
+import { parseJson } from './records.ts';
 import {
   DAY_MS,
   MINUTE,
   SALT,
   WEDNESDAY,
+  answerText,
   assertNoSecrets,
   createWorld,
   failing,
@@ -191,3 +193,79 @@ test('no answer, error or log line of a session tells an open rule', async () =>
 // The world's game, unwatched: the watcher would itself fail on a store it
 // cannot read.
 const createWorldGame = (world: World) => createGame(world.deps);
+
+test('a practice rule is let through only in a finished guest sitting', () => {
+  const rule = theoryRules(1)[0];
+  assert.ok(rule !== undefined);
+  const told = { rule, sentence: describeRule(rule) };
+  const sitting = (over: Record<string, unknown>) => ({
+    state: {
+      sitting: {
+        practice: true,
+        dead: false,
+        bitesLeft: 1,
+        practiceRule: told,
+        ...over,
+      },
+    },
+  });
+  // Too soon, or on a player's sitting: refused outright.
+  assert.throws(() => answerText(sitting({}), 'a test'), /too soon/);
+  assert.throws(
+    () => answerText(sitting({ practice: false, dead: true }), 'a test'),
+    /too soon/
+  );
+  // Over (dead, or nothing left to eat): taken out before the check, so the
+  // rest of the answer is still checked.
+  for (const over of [{ dead: true }, { bitesLeft: 0 }]) {
+    const text = answerText(sitting(over), 'a test');
+    assert.ok(!text.includes(told.sentence));
+    assert.ok(!text.includes('practiceRule'));
+  }
+  // Null is fine anywhere.
+  assert.doesNotThrow(() =>
+    answerText(sitting({ practice: false, practiceRule: null }), 'a test')
+  );
+});
+
+test('a week of finished guests: told the practice rule, and never a real one', async () => {
+  const world = createWorld(WEDNESDAY + 5 * MINUTE);
+  const { game, store } = world;
+  let told = 0;
+  for (let day = 1; day <= 7; day++) {
+    // A player is part of the day too, so that a real flush has a Log.
+    const ann = player('ann');
+    const annState = (await game.start(reqOf(world, ann))).state;
+    const bite = pick(world, annState, 'safe');
+    if (bite !== null) await game.eat(reqOf(world, ann), bite);
+    let state = (await game.start(reqOf(world, null))).state;
+    let guest = state.guest;
+    for (const species of sittingIn(state).hand) {
+      const sitting = sittingIn(state);
+      if (sitting.dead || sitting.bitesLeft === 0) break;
+      assert.equal(sitting.practiceRule, null);
+      state = (await game.eat(reqOf(world, null, { guest }), species)).state;
+      guest = state.guest;
+    }
+    const practice = parseOpenedFlush(
+      parseJson(store.peekHash(KEYS.day(day))[DAY.practice])
+    );
+    assert.ok(practice !== null);
+    const done = sittingIn(state).practiceRule;
+    assert.ok(done !== null);
+    assert.deepEqual(done.rule, practice.rule);
+    told += 1;
+    // Everything else the finished guest is sent, and what the player is
+    // sent, carries no rule of an open real flush (the watcher checks every
+    // answer; here it is said out loud once more).
+    const open = openedOf(world, state.flush.flush, day).rule;
+    const rest = answerText(state, 'a finished guest');
+    if (!sameRule(open, practice.rule)) {
+      assert.ok(!rest.includes(describeRule(open)));
+    }
+    const annLater = (await game.patch(reqOf(world, ann))).state;
+    assert.equal(annLater.sitting?.practiceRule ?? null, null);
+    world.clock.now += DAY_MS;
+  }
+  assert.equal(told, 7);
+});

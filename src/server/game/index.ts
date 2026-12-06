@@ -7,11 +7,17 @@
 //   patch.ts    the pass each request begins with (cfg, today's flush, the
 //               old-timers' drip, closing a cracked flush, opening the next)
 //   read.ts     the PatchState for one viewer
-//   play.ts     start a sitting, eat, call it, share
+//   state.ts    what a client may see, built from folds (pure)
+//   play.ts     start a sitting, eat, call it
+//   share.ts    the share reply, and taking down one Reddit posted under the
+//               app's name
 //   guest.ts    logged-out visitors
 //   player.ts   a player's seat, lock and derived numbers
 //   daily.ts    the daily post and its pinned comment
+//   deletions.ts  the delete triggers: forgetting what a deleted post or
+//               comment left in the store
 //   guide.ts    the life list and the Field Guide
+//   persist.ts  retrying a write that records what Reddit has just made
 //
 // Design decisions that are the server's own (the rest are the lead's D1 to
 // D10, see the engine's header):
@@ -20,7 +26,10 @@
 //   - The stored page of a cracked flush names nobody; honours' names expire
 //     with the day (keys.ts).
 //   - A call needs a sitting: the sitting is what says which flush is meant.
-//   - Guests play the day's practice flush (guest.ts), never today's flush.
+//   - Guests play the day's practice flush (guest.ts), never today's flush,
+//     and are told its rule once their practice sitting is over.
+//   - Once Reddit posts a share reply under the app's name, the reply is
+//     deleted and shares stay off for everyone for six hours (share.ts).
 
 import type {
   CallOutcome,
@@ -34,15 +43,19 @@ import type {
 import type { Rule } from '../../shared/rules.ts';
 import { ensureToday, openTestPost } from './daily.ts';
 import type { Today } from './daily.ts';
+import { commentDeleted, postDeleted } from './deletions.ts';
+import type { Deleted, DeletedComment } from './deletions.ts';
 import { dayGuide, guideLines, lifeList } from './guide.ts';
 import { ensureCfg } from './patch.ts';
 import type { Deps } from './patch.ts';
-import { call, eat, share, startSitting } from './play.ts';
+import { call, eat, startSitting } from './play.ts';
+import { share } from './share.ts';
 import { readState } from './read.ts';
 import type { Req } from './read.ts';
 
 export { GameError, describeError } from './errors.ts';
 export type { Today } from './daily.ts';
+export type { Deleted, DeletedComment } from './deletions.ts';
 export type { Deps } from './patch.ts';
 export type { Req } from './read.ts';
 
@@ -78,6 +91,10 @@ export type Game = {
   ensureInstalled(now: number): Promise<void>;
   /** The moderators' menu, for the demo subreddit. */
   openTestPost(now: number): Promise<{ id: string; url: string }>;
+  /** The post-delete trigger. Safe to repeat; never posts. */
+  postDeleted(now: number, postId: string): Promise<Deleted>;
+  /** The comment-delete trigger. Safe to repeat; never posts. */
+  commentDeleted(now: number, deleted: DeletedComment): Promise<Deleted>;
 };
 
 export const createGame = (deps: Deps): Game => ({
@@ -106,4 +123,6 @@ export const createGame = (deps: Deps): Game => ({
     await ensureCfg(deps, now);
   },
   openTestPost: (now) => openTestPost(deps, now),
+  postDeleted: (now, postId) => postDeleted(deps, now, postId),
+  commentDeleted: (now, deleted) => commentDeleted(deps, now, deleted),
 });

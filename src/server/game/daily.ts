@@ -33,6 +33,10 @@
 // Everything after the post is best effort. A comment or a pin that fails is
 // logged and tried again by the next run; the day's post is known and is
 // answered either way, so the moderators' menu can always go to it.
+//
+// A post or pinned comment deleted on Reddit is forgotten by the delete
+// triggers (deletions.ts), claims and all, so the next run makes it again
+// for today without looking for the deleted one first.
 
 import {
   PLATE_SIZE,
@@ -46,6 +50,7 @@ import { DAY, KEYS, dayTtlSeconds } from './keys.ts';
 import { lastOpened, loadPatch } from './patch.ts';
 import type { Deps, Patch } from './patch.ts';
 import { persist } from './persist.ts';
+import { sweepStrays } from './share.ts';
 import { weekdayName } from './state.ts';
 
 /** The pinned comment. Draft copy. */
@@ -241,7 +246,10 @@ export const refreshExpiries = async (
 
 /**
  * Make sure today exists in full: the installation record, today's first
- * flush, the day's post, and its pinned comment. Whatever an earlier run left
+ * flush, the day's post, and its pinned comment. On the way it refreshes the
+ * expiries of the keys that name players and deletes any share reply that
+ * Reddit posted under the app's name and could not be deleted on the spot
+ * (share.ts). Whatever an earlier run left
  * undone is finished; nothing is made twice (see the top of this file for the
  * one way it still can be). Throws only while there is no post to answer
  * with: once the post is known, a failure of the comment or the pin is
@@ -258,6 +266,13 @@ export const ensureToday = async (deps: Deps, now: number): Promise<Today> => {
   } catch (error) {
     console.error(
       `[daily] expiries were not refreshed: ${describeError(error)}`
+    );
+  }
+  try {
+    await sweepStrays(deps);
+  } catch (error) {
+    console.error(
+      `[daily] stray replies were not swept: ${describeError(error)}`
     );
   }
 

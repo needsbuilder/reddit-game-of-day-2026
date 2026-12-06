@@ -11,7 +11,7 @@ import { isRecord } from '../../shared/rules.ts';
 import { api } from './api.ts';
 import { cron } from './cron.ts';
 import { menu } from './menu.ts';
-import { triggers } from './triggers.ts';
+import { parseCommentDelete, parsePostDelete, triggers } from './triggers.ts';
 
 const logged: string[] = [];
 console.error = (...args: unknown[]): void => {
@@ -130,13 +130,55 @@ test('the internal routes answer what Reddit expects, even when they fail', asyn
     const out = await ask(triggers, 'POST', path, '{"type":"AppInstall"}');
     assert.deepEqual(out, { status: 500, body: {} });
   }
+  // A delete of something the trigger can make sense of reaches the game
+  // (and fails here, to be delivered again); one it cannot is answered at
+  // once, since there is nothing to retry.
+  const deletes: [string, string, number][] = [
+    ['/on-post-delete', '{"type":"PostDelete","postId":"t3_abc"}', 500],
+    [
+      '/on-comment-delete',
+      '{"type":"CommentDelete","commentId":"t1_abc","postId":"t3_abc","parentId":"t1_def","author":{"id":"t2_ann"}}',
+      500,
+    ],
+    ['/on-post-delete', '{"type":"PostDelete"}', 200],
+    ['/on-post-delete', 'not json', 200],
+    ['/on-comment-delete', '{"type":"CommentDelete","commentId":5}', 200],
+  ];
+  for (const [path, body, status] of deletes) {
+    const out = await ask(triggers, 'POST', path, body);
+    assert.deepEqual(out, { status, body: {} }, `${path} ${body}`);
+  }
   // A menu action always answers 200 with something to show the moderator.
   for (const path of ['/open-today', '/open-test']) {
     const out = await ask(menu, 'POST', path, '{}');
     assert.equal(out.status, 200);
     assert.ok(isRecord(out.body) && typeof out.body['showToast'] === 'string');
   }
-  assert.equal(logged.length, 6);
+  assert.equal(logged.length, 8);
+});
+
+test('the delete triggers read what they need and nothing else', () => {
+  assert.deepEqual(
+    parsePostDelete({ type: 'PostDelete', postId: 't3_x', reason: 1 }),
+    { postId: 't3_x' }
+  );
+  assert.equal(parsePostDelete({ postId: 't1_x' }), null);
+  assert.equal(parsePostDelete(null), null);
+  assert.deepEqual(
+    parseCommentDelete({
+      commentId: 't1_a',
+      postId: 't3_p',
+      parentId: 't1_b',
+      author: { id: 't2_ann', name: 'ann' },
+    }),
+    { commentId: 't1_a', parentId: 't1_b', authorId: 't2_ann' }
+  );
+  // No author, or one without an id: the game copes without it.
+  assert.deepEqual(
+    parseCommentDelete({ commentId: 't1_a', parentId: 't3_p' }),
+    { commentId: 't1_a', parentId: 't3_p', authorId: null }
+  );
+  assert.equal(parseCommentDelete({ commentId: 't3_a', parentId: 'x' }), null);
 });
 
 test('devvit.json is valid and names every route that exists', () => {
@@ -158,6 +200,8 @@ test('devvit.json is valid and names every route that exists', () => {
     '/internal/menu/open-today',
     '/internal/triggers/on-app-install',
     '/internal/triggers/on-app-upgrade',
+    '/internal/triggers/on-comment-delete',
+    '/internal/triggers/on-post-delete',
   ]);
   assert.ok(isRecord(raw) && isRecord(raw['permissions']));
   assert.deepEqual(raw['permissions'], {

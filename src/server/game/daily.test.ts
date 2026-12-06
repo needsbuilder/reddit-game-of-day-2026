@@ -7,9 +7,10 @@ import { describeRule } from '../../shared/rules.ts';
 import { describeSpecies } from '../../shared/species.ts';
 import { CLAIM_STALE_MS, PINNED_TEXT } from './daily.ts';
 import { GameError } from './errors.ts';
+import { FAKE_APP_NAME } from '../reddit.fake.ts';
 import { watchedStore } from '../store.memory.ts';
 import { DAY, KEYS, SIT } from './keys.ts';
-import { resultLine } from './play.ts';
+import { resultLine } from './share.ts';
 import {
   HOUR,
   MINUTE,
@@ -92,6 +93,7 @@ test('each step Reddit refuses is finished by a later run', async () => {
     parent: reddit.posts[0]?.id,
     text: PINNED_TEXT,
     asUser: false,
+    author: FAKE_APP_NAME,
     sticky: true,
   });
   // Every failure was logged, none with anything in it.
@@ -255,6 +257,7 @@ test('a share is a reply under the pinned comment, once, in a line the server wr
     parent: pinned.id,
     text: `Patch No. 1: ate 1 and lived, ${points} ${points === 1 ? 'point' : 'points'}. Streak: 1 day.`,
     asUser: true,
+    author: 'ann',
     sticky: false,
   });
   // The reply gives nothing away about the patch.

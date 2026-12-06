@@ -135,7 +135,31 @@ const port: RedditPort = {
       text,
       runAs: 'USER',
     });
-    return made.id;
+    // The name the comment came back under: the player's, or, before the
+    // app is approved, the app account's. If the answer does not say, the
+    // comment is looked up once. "[deleted]" or nothing says nothing, and the
+    // game then treats the reply as not the player's (game/share.ts).
+    const named = (name: string | undefined): string | null =>
+      name === undefined || name === '' || name === '[deleted]' ? null : name;
+    let author = named(made.authorName);
+    if (author === null) {
+      try {
+        author = named((await reddit.getCommentById(made.id)).authorName);
+      } catch {
+        author = null;
+      }
+    }
+    return { id: made.id, author };
+  },
+
+  deleteComment: async (commentId) => {
+    if (!isT1(commentId)) throw new Error('not a comment id');
+    // The app account's own comment, so a plain delete (not a moderator's
+    // removal). What Reddit answers for a comment that is gone already is
+    // UNVERIFIED: a throw is tried again by later ticks, a few times
+    // (game/share.ts).
+    const comment = await reddit.getCommentById(commentId);
+    await comment.delete();
   },
 
   viewer: async () => {
