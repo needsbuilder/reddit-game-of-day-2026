@@ -10,14 +10,18 @@
 //   POST /api/sitting/start {guest?}  PatchResponse
 //   POST /api/eat   {species, guest?} EatResponse
 //   POST /api/call  {rule}            CallResponse
-//   POST /api/share {text}            ShareResponse
+//   POST /api/share {}                ShareResponse
 //   GET  /api/lifelist                LifeListResponse
 //   GET  /api/guide?offset=0          GuideResponse
 //   GET  /api/guide/:day              DayGuideResponse
 //
-// Guests (logged-out visitors) keep their own sitting: the server hands back
-// a short token in state.guest, and the client sends it with every request
-// (GUEST_PARAM in the query of a GET, `guest` in the body of a POST).
+// Guests (logged-out visitors) do not play today's flush. They play the day's
+// practice flush (state.practice), a puzzle of its own whose fates say
+// nothing about a real flush, and see today's real Log, tally and pages read
+// only. They keep their own sitting: the server hands back a short token in
+// state.guest, and the client sends it with every request (GUEST_PARAM in
+// the query of a GET, `guest` in the body of a POST). Nothing a guest does is
+// written anywhere.
 
 import type { Fate, Who } from './log.ts';
 import { MAX_BITES, MAX_PAY } from './log.ts';
@@ -74,7 +78,7 @@ export type Honours = {
   calledIt: { who: Who | null; standing: number } | null;
 };
 
-/** The flush that is open now. */
+/** The flush that is open now (or, for a guest, the practice flush). */
 export type FlushState = {
   flush: number;
   tier: Tier;
@@ -91,6 +95,12 @@ export type FlushState = {
   fed: number;
   dead: number;
   honours: Honours;
+  /**
+   * This flush is cracked and the store could not yet record its page or
+   * open the next one. Shown for a moment while the store recovers; no
+   * sitting can begin and no call is taken until a later read moves on.
+   */
+  closing: boolean;
 };
 
 /** A cracked flush's page of the field guide. */
@@ -112,6 +122,11 @@ export type Bite = { species: number; fate: Fate; pay: number };
 
 /** The viewer's sitting: one hand, up to three bites, at most one call. */
 export type SittingState = {
+  /**
+   * A guest's sitting at the practice flush (state.practice): judged, never
+   * written in the Log. "Log in to have your bites written in the Log."
+   */
+  practice: boolean;
   /** The flush it belongs to, which may no longer be the open one. */
   flush: number;
   tier: Tier;
@@ -162,7 +177,7 @@ export type PatchState = {
     date: string;
     weekday: string;
     baseTier: Tier;
-    /** Flushes cracked today. */
+    /** Flushes cracked today (state.pages holds the latest few). */
     cracked: number;
     tastings: number;
     fed: number;
@@ -173,8 +188,17 @@ export type PatchState = {
   /** The post being looked at: any post is a door to today's patch. */
   post: { day: number | null; isToday: boolean };
   flush: FlushState;
-  /** Today's cracked flushes, oldest first. */
+  /**
+   * The latest MAX_PAGES_IN_STATE of today's cracked flushes, oldest first.
+   * today.cracked says how many there are in all; the rest come from
+   * GET /api/guide/:day.
+   */
   pages: Page[];
+  /**
+   * For a guest, the day's practice flush, which their sitting belongs to:
+   * its seeds, and the guest's own bites as its Log. null for a player.
+   */
+  practice: FlushState | null;
   sitting: SittingState | null;
   /** For guests: the token to send back with the next request. */
   guest: string | null;
@@ -192,8 +216,16 @@ export type PatchState = {
 /**
  * 'busy' and 'unavailable' are worth a retry (another request of the same
  * player is in flight; the store is having a moment). 'bad-request' is not.
+ * 'share-refused': Reddit would not take the share reply (no consent to post
+ * as the player, a locked or removed thread, a banned account). Nothing was
+ * posted and the day's share is still unspent, but trying again at once will
+ * most likely get the same answer: say so, do not loop.
  */
-export type ErrorCode = 'bad-request' | 'busy' | 'unavailable';
+export type ErrorCode =
+  'bad-request' | 'busy' | 'unavailable' | 'share-refused';
+
+/** How many of today's pages a PatchState carries. */
+export const MAX_PAGES_IN_STATE = 3;
 
 export type ApiError = { ok: false; code: ErrorCode; message: string };
 
@@ -223,10 +255,11 @@ export type EatResponse =
   { ok: true; state: PatchState; eat: EatOutcome } | ApiError;
 
 /**
- * 'not-a-theory' and 'ruled-out' refuse the guess and cost nothing: the call
- * is still there to make. `by` is the Log line that contradicts the guess
- * ("Hester ate one and lived"), or null when an earlier page of the field
- * guide already excludes it.
+ * 'eat-first', 'not-a-theory' and 'ruled-out' refuse and cost nothing: the
+ * call is still there to make. 'eat-first': a call needs at least one bite
+ * of the sitting, alive or dead ("Eat something first."). `by` is the Log
+ * line that contradicts the guess ("Hester ate one and lived"), or null when
+ * an earlier page of the field guide already excludes it.
  */
 export type CallOutcome =
   | {
@@ -243,6 +276,7 @@ export type CallOutcome =
         | 'no-sitting'
         | 'cracked'
         | 'already-called'
+        | 'eat-first'
         | 'not-a-theory';
     }
   | { verdict: 'ruled-out'; by: LogLine | null };
@@ -251,19 +285,18 @@ export type CallResponse =
   { ok: true; state: PatchState; call: CallOutcome } | ApiError;
 
 /**
- * 'refused': Reddit would not take the reply (no consent to post as the
- * player, a locked or removed thread, a banned account). Nothing was posted;
- * trying again later is allowed and may well get the same answer, so the
- * client should say so and not loop. 'in-flight': a reply of theirs is being
- * posted right now. 'already-shared' also covers a reply that was started
- * and never confirmed: one reply a day at most, never two.
+ * The share reply is a fixed result line the server writes from the Log
+ * (patch number, bites, lived or died, points, streak): no text of the
+ * player's. A refusal by Reddit is the error 'share-refused', not a verdict.
+ * 'in-flight': a reply of theirs is being posted right now. 'already-shared'
+ * also covers a reply that was started and never confirmed: one reply a day
+ * at most, never two.
  */
 export type ShareOutcome = {
   verdict:
     | 'ok'
     | 'already-shared'
     | 'in-flight'
-    | 'refused'
     | 'login-required'
     | 'nothing-to-share'
     | 'no-thread';
@@ -373,8 +406,9 @@ export type GuestBite = { species: number; pay: number };
 
 /**
  * A guest's sitting, as the client carries it. The server trusts none of it:
- * it replays the bites against the shared guest hand and works the fates out
- * again. Only `pay` is taken on the client's word, and only the guest sees it.
+ * it replays the bites against the shared plate of the day's practice flush
+ * and works out fates and pay again. `flush` is always 1 (the practice
+ * flush); `pay` is ignored on the way in. Treat the token as opaque.
  */
 export type GuestSitting = { day: number; flush: number; bites: GuestBite[] };
 
@@ -456,54 +490,13 @@ export const parseCallRequest = (x: unknown): CallRequest | null => {
   return rule === null ? null : { rule };
 };
 
-/** The longest sentence a player may add to a shared result. */
-export const MAX_SHARE_LENGTH = 280;
+/** POST /api/share takes nothing: the server writes the line. */
+export type ShareRequest = Record<never, never>;
 
-/**
- * A player's sentence made plain: invisible and control characters out, every
- * run of white space (line breaks too) down to one space. What is left is one
- * line.
- */
-export const tidyShareText = (text: string): string =>
-  text
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
-
-/** Why a tidied sentence cannot be shared. */
-export type ShareTextProblem = 'empty' | 'too-long' | 'link';
-
-const LINK =
-  /[a-z][a-z0-9+.-]*:\/\/|www\.|[a-z0-9-]\.(?:com|net|org|io|gg|ly|app|dev|xyz|link|info)(?![a-z0-9])/i;
-
-/**
- * What is wrong with a tidied sentence, or null. It must say something (a
- * letter or a digit), fit, and carry no link. The client can ask this before
- * it sends; the server asks it again.
- */
-export const shareTextProblem = (tidy: string): ShareTextProblem | null => {
-  if (!/[\p{L}\p{N}]/u.test(tidy)) return 'empty';
-  if (tidy.length > MAX_SHARE_LENGTH) return 'too-long';
-  if (LINK.test(tidy)) return 'link';
-  return null;
-};
-
-export type ShareRequest = { text: string };
-
-/**
- * The body of POST /api/share. The player's own sentence is required: a
- * result with nothing of theirs attached is not posted. The text comes back
- * tidied (tidyShareText) and is refused if shareTextProblem finds fault.
- */
+/** The body of POST /api/share: none, or an empty object. */
 export const parseShareRequest = (x: unknown): ShareRequest | null => {
-  if (!isRecord(x) || !hasExactlyKeys(x, ['text'])) return null;
-  const { text } = x;
-  // Far more than a sentence: not worth tidying.
-  if (typeof text !== 'string' || text.length > 8 * MAX_SHARE_LENGTH) {
-    return null;
-  }
-  const own = tidyShareText(text);
-  return shareTextProblem(own) === null ? { text: own } : null;
+  if (x === undefined || x === null) return {};
+  return isRecord(x) && hasExactlyKeys(x, []) ? {} : null;
 };
 
 /** How many lines of the Field Guide one request returns. */

@@ -41,7 +41,9 @@
 //     a bite by the dead, a bite after that forager's call, the same
 //     mushroom twice, a player's fourth bite, a second call, a call after
 //     the crack, and a wrong call whose guess was not standing when it
-//     landed (not a theory, or already ruled out).
+//     landed (not a theory, or already ruled out). (A call before any bite
+//     is refused by checkCall and not voided by the fold: a player's eat and
+//     call never race, since both run under the player's lock.)
 //   A row that is not visible yet (seq comes from incrBy, the row from a
 //   later hSet) can only make steps and honours differ for a moment; the
 //   standing set never depends on order.
@@ -114,15 +116,19 @@
 //
 //   checkTasting says 'ok' | 'not-in-hand' | 'dead' | 'called' |
 //   'already-eaten' | 'full'. checkCall's verdict is 'ok' | 'cracked' |
-//   'already-called' | 'not-a-theory' | 'ruled-out'. The last two refuse the
+//   'already-called' | 'eat-first' | 'not-a-theory' | 'ruled-out'.
+//   'eat-first': a call needs at least one bite of the sitting, alive or
+//   dead, so that every call follows a public tasting with a risk in it (a
+//   free call would let a few fresh accounts settle a flush). The last two
+//   refuse the
 //   guess, not the caller, and cost nothing: 'not-a-theory' is a sentence no
 //   flush of this form could hide; 'ruled-out' comes with `by`, the first Log
 //   entry that contradicts the guess (client-safe; "Hester ate one and
 //   lived"), or by: null when the field guide already excludes it (barred).
 //
 // SCORES AND THE STAKE
-//   A surviving bite banks its dots. Dying empties the bank. A call ends the
-//   sitting: nothing is eaten after it. A correct call pays
+//   A surviving bite banks its dots. Dying empties the bank. A call comes
+//   after at least one bite and ends the sitting: nothing is eaten after it. A correct call pays
 //   callPay(theories standing); a wrong one is published struck through
 //   (ruled out for everyone) and halves the caller's bank, rounded down
 //   (sitting.lost is what it took). The dead may still call once: nothing to
@@ -148,12 +154,18 @@
 //   rows instead can un-crack a flush.
 //
 // GUESTS
-//   Logged-out visitors all play as GUEST_UID: one shared plate per flush,
-//   bites judged but not logged. Deal it from the opening,
-//     dealHand(foldFlush(opened, []), { salt, day, flush, uid: GUEST_UID })
-//   so it is the same five all flush long. Never key a guest hand by a
-//   per-visitor id or deal it from the Log of the moment: every fresh plate
-//   is five more fates learned off the Log.
+//   Logged-out visitors do not play today's flush: every fate a guest is told
+//   off the Log would be a fate of the hidden rule told to nobody in
+//   particular, without limit. They play the day's practice flush instead, a
+//   puzzle of its own, opened exactly like a real one but keyed by a salt of
+//   its own:
+//     const practice = openFlush(
+//       { salt: practiceSalt(salt), launch, day, flush: 1 }, dayStart);
+//   It shares nothing with any real rule. Its seeds are its Log. All guests
+//   play as GUEST_UID from one plate a day, dealt from its opening,
+//     dealHand(foldFlush(practice, []),
+//              { salt: practiceSalt(salt), day, flush: 1, uid: GUEST_UID })
+//   and their bites are judged against its rule and written nowhere.
 //
 // STALL-BREAKER (optional; the hook is unchanged)
 //   When fold.idle >= STALL_AFTER (player tastings in a row that ruled
@@ -173,6 +185,7 @@
 //   parseOpenedFlush(unknown)         the record back from Redis, or null
 //   publicFlush(opened)               { tier, seeds, openedAt } (client-safe)
 //   dealHand(fold, handKey)           5 species ids (client-safe, own hand only)
+//   practiceSalt(salt)                the salt of the day's practice flush
 //   parseHand(unknown)                a stored hand back from Redis, or null
 //   platePreview({ salt, day })       3 species ids for the feed card (public)
 //   oldTimerDripDue(opened, key, rows, atMs)      DripDue { k, at }[]
@@ -207,6 +220,7 @@
 // PublicFlush, Sitting, dayPoints, bitesLeft, MAX_BITES, OLD_TIMERS.
 
 import type { Tier } from '../../shared/rules.ts';
+import { derivedSalt } from './keyed.ts';
 import { theorySet } from './theories.ts';
 
 export { baseTier, dateOfDay, dayNumber, flushTier } from './calendar.ts';
@@ -254,3 +268,10 @@ export const STALL_AFTER = 3;
 /** How many theories a flush of this tier starts from (before barring and seeds). */
 export const theoryCount = (tier: Tier): number =>
   theorySet(tier).theories.length;
+
+/**
+ * The salt of the day's practice flush, the one logged-out visitors play. It
+ * is SECRET like the salt: it keys the practice rule.
+ */
+export const practiceSalt = (salt: string): string =>
+  derivedSalt(salt, 'practice');

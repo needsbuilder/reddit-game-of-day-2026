@@ -20,11 +20,7 @@ import type {
   PatchState,
   ShareOutcome,
 } from '../../shared/api.ts';
-import {
-  encodeGuest,
-  shareTextProblem,
-  tidyShareText,
-} from '../../shared/api.ts';
+import { encodeGuest } from '../../shared/api.ts';
 import type { LogEntry } from '../../shared/log.ts';
 import type { Rule } from '../../shared/rules.ts';
 import {
@@ -39,14 +35,14 @@ import {
 import type { CallCheck, Fold } from '../engine/index.ts';
 import type { ViewerId } from '../reddit.ts';
 import { GameError, describeError } from './errors.ts';
-import { seatGuest } from './guest.ts';
+import { newGuestSitting, replayGuest, seatGuest } from './guest.ts';
 import { DAY, KEYS, LOG, SIT } from './keys.ts';
 import { loadPatch, nextSeq } from './patch.ts';
 import type { Deps, FlushView, Patch } from './patch.ts';
 import { persist } from './persist.ts';
 import { readSeat, saveFace, touchDay, withLock } from './player.ts';
 import type { Seat } from './player.ts';
-import { parseSittingRecord } from './records.ts';
+import { parseSittingRecord, parseUserState } from './records.ts';
 import type { SittingRecord } from './records.ts';
 import { readFull, readState, shareStanding } from './read.ts';
 import type { Req } from './read.ts';
@@ -68,12 +64,10 @@ export const startSitting = async (
   const { viewer } = req;
 
   if (viewer === null) {
-    // A guest's sitting is only a token: which flush, and no bites yet.
+    // A guest's sitting is only a token: today's practice plate, and no
+    // bites yet.
     const seat = await seatGuest(deps, patch, req.guest);
-    const guest =
-      seat !== null
-        ? encodeGuest(seat.token)
-        : encodeGuest({ day: patch.day, flush: patch.open.flush, bites: [] });
+    const guest = encodeGuest(seat?.token ?? newGuestSitting(patch));
     return readState(deps, { ...req, guest });
   }
 
@@ -81,6 +75,13 @@ export const startSitting = async (
   const field = SIT.sitting(viewer.uid);
   const existing = await store.hGet(key, field);
   if (parseSittingRecord(existing) === null) {
+    // A hand is dealt against an open flush. This one is cracked and the
+    // store has not let it be closed yet: the player tries again in a moment.
+    if (patch.closing) {
+      throw new Error('the open flush is cracked and not yet closed');
+    }
+    // The hash gets its expiry before the record that names the player.
+    await touchDay(deps, patch, req.now);
     const record: SittingRecord = {
       flush: patch.open.flush,
       hand: dealHand(patch.open.fold, {
@@ -95,8 +96,6 @@ export const startSitting = async (
     // An unreadable record is replaced; a missing one is raced for.
     if (existing === undefined) await store.hSetNX(key, field, text);
     else await store.hSet(key, { [field]: text });
-    // At once: the record names a player, and what follows may fail.
-    await touchDay(deps, patch, req.now);
     // Their name and avatar for the day's Log, asking Reddit for the avatar
     // if the request did not bring one. Only here, once: if this is lost,
     // the next read saves the name without it (read.ts).
@@ -139,6 +138,8 @@ const standingRow = (fold: Fold, seq: number) => {
   return { entry, step };
 };
 
+// A guest's bite, at the practice flush: judged by replaying their token
+// with the bite added, and written nowhere.
 const eatAsGuest = async (
   deps: Deps,
   req: Req,
@@ -159,28 +160,32 @@ const eatAsGuest = async (
       eat: { verdict: check },
     };
   }
-  // Judged like anyone's bite, and then not written anywhere.
-  const row = judgeTasting({
-    rule: seat.view.opened.rule,
-    before: seat.view.fold,
-    seq: 1,
-    who: { uid: GUEST_UID, name: 'guest' },
-    species,
-    ts: req.now,
-  });
-  const guest = encodeGuest({
+  const after = replayGuest(patch, seat.view.opened, {
     ...seat.token,
-    bites: [...seat.token.bites, { species, pay: row.pay }],
+    bites: [...seat.token.bites, { species, pay: 0 }],
   });
+  const { fold } = after.view;
+  const at = fold.entries.findIndex(
+    (e) => e.kind === 'eat' && e.who.uid === GUEST_UID && e.species === species
+  );
+  const entry = fold.entries[at];
+  const step = fold.steps[at];
+  const state = await readState(deps, {
+    ...req,
+    guest: encodeGuest(after.token),
+  });
+  if (entry === undefined || step === undefined || entry.kind !== 'eat') {
+    return { state, eat: { verdict: 'already-eaten' } };
+  }
   return {
-    state: await readState(deps, { ...req, guest }),
+    state,
     eat: {
       verdict: 'ok',
       species,
-      fate: row.fate,
-      pay: row.pay,
-      eliminated: 0,
-      cracked: false,
+      fate: entry.fate,
+      pay: step.pay,
+      eliminated: step.eliminated,
+      cracked: fold.crackedAt?.seq === entry.seq,
     },
   };
 };
@@ -288,7 +293,8 @@ const tryCall = async (
   if (seat === null) return { refused: { verdict: 'no-sitting' } };
   const { view } = seat;
   // A sitting cannot move to the new flush, and a closed one has published
-  // its rule: there is nothing left to call.
+  // its rule: there is nothing left to call. (One that is cracked and not
+  // yet closed says so in its fold, and checkCall refuses it.)
   if (seat.closed) return { refused: { verdict: 'cracked' } };
   const check = checkCall(view.fold, sittingOf(view.fold, viewer.uid), guess);
   if (check.verdict !== 'ok') return { refused: refusal(view.fold, check) };
@@ -367,64 +373,59 @@ export const call = async (
 // --- sharing ----------------------------------------------------------------------------
 
 /**
- * The result line of a shared reply. It names the player, so it still reads
- * correctly when Reddit posts the reply from the app account (as it does for
- * app versions it has not approved). It gives nothing away: no species, no
- * rule. Draft copy.
+ * The share reply: one fixed line built from the Log and nothing the player
+ * typed. It gives nothing away (no species, no rule) and holds only letters,
+ * digits, spaces and ". , :", so no character in it means anything to
+ * Markdown. It names nobody, so it reads the same whoever Reddit posts it as.
+ * Draft copy.
+ *   "Patch No. 14: ate 3 and lived, called it, 20 points. Streak: 4 days."
  */
 export const resultLine = (args: {
-  name: string;
   no: number;
   bites: number;
   dead: boolean;
   points: number;
   callCorrect: boolean | null;
+  streak: number;
 }): string => {
+  const whole = (n: number): number =>
+    Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const bites = whole(args.bites);
   const ate =
-    args.bites === 0
+    bites === 0
       ? 'ate nothing'
-      : `ate ${args.bites} and ${args.dead ? 'died' : 'lived'}`;
+      : `ate ${bites} and ${args.dead ? 'died' : 'lived'}`;
   const called =
     args.callCorrect === null
       ? ''
       : args.callCorrect
         ? ', called it'
         : ', called it wrong';
-  const points = args.points === 1 ? '1 point' : `${args.points} points`;
-  return `u/${args.name} at Patch No. ${args.no}: ${ate}${called}, ${points}.`;
-};
-
-/**
- * A player's sentence as one quoted line that can do nothing but be read.
- * It arrives tidied (one line, no links: shared/api.ts). Here every
- * character Markdown gives a meaning to is escaped, and "u/name" and
- * "r/name" are pulled apart so that they neither link nor notify anybody.
- * The quotation marks keep the sentence off the start of the line, where a
- * "#", a "-" or a "1." would begin a heading or a list.
- */
-export const quoteOwn = (own: string): string => {
-  const unmentioned = own.replace(
-    /(^|[^A-Za-z0-9_])\/?([ur])\/(?=[A-Za-z0-9_-])/gi,
-    '$1$2 / '
+  const points = whole(args.points);
+  const streak = whole(args.streak);
+  return (
+    `Patch No. ${whole(args.no)}: ${ate}${called}, ` +
+    `${points === 1 ? '1 point' : `${points} points`}. ` +
+    `Streak: ${streak === 1 ? '1 day' : `${streak} days`}.`
   );
-  const escaped = unmentioned.replace(/[\\`*_~^[\]()#>|!&<]/g, '\\$&');
-  return `> \u201c${escaped}\u201d`;
 };
 
-/**
- * The whole reply: the app's result line first, then the player's sentence
- * as a quotation. In that order nothing the player writes can pass for the
- * result, whoever Reddit posts the reply as.
- */
-export const shareText = (line: string, own: string): string =>
-  `${line}\n\n${quoteOwn(own)}`;
+// The streak as it stands once today counts: the player has foraged today
+// (they have something to share), whether or not their record says so yet.
+const streakWithToday = (
+  user: { day: number; streak: number },
+  today: number
+): number => {
+  if (user.day === today) return Math.max(1, user.streak);
+  if (user.day === today - 1) return user.streak + 1;
+  return 1;
+};
 
 // The share itself, under the player's lock.
 const tryShare = async (
   deps: Deps,
   req: Req,
-  viewer: ViewerId,
-  own: string
+  viewer: ViewerId
 ): Promise<ShareOutcome['verdict']> => {
   const { store } = deps;
   const patch = await loadPatch(deps, req.now);
@@ -443,7 +444,10 @@ const tryShare = async (
   const standing = shareStanding(await store.hGet(key, field), req.now);
   if (standing === 'shared') return 'already-shared';
   if (standing === 'in-flight') return 'in-flight';
-  // Under the player's lock, so a plain write is a fair claim.
+  const user = parseUserState(await store.get(KEYS.user(viewer.uid)));
+  // Under the player's lock, so a plain write is a fair claim. The hash has
+  // its expiry before the mark that names the player goes in.
+  await touchDay(deps, patch, req.now);
   await store.hSet(key, { [field]: `pending:${req.now}` });
 
   const mine = playerSittingState({
@@ -454,16 +458,16 @@ const tryShare = async (
     shared: false,
   });
   const line = resultLine({
-    name: viewer.name,
     no: patch.day,
     bites: mine.bites.length,
     dead: mine.dead,
     points: mine.points,
     callCorrect: mine.callCorrect,
+    streak: streakWithToday(user, patch.day),
   });
   let id: string;
   try {
-    id = await deps.reddit.replyAsUser(thread, shareText(line, own));
+    id = await deps.reddit.replyAsUser(thread, line);
   } catch (error) {
     // Reddit said no (no consent to post as the player, a locked or removed
     // thread, a banned account) or did not answer. The claim is given back:
@@ -477,7 +481,7 @@ const tryShare = async (
     } catch {
       // The mark stays, and in a minute reads as shared.
     }
-    return 'refused';
+    throw new GameError('share-refused', 'Reddit did not take the reply');
   }
   // The reply exists. If its id cannot be recorded the mark stays as it is,
   // which reads as shared (see above).
@@ -486,14 +490,13 @@ const tryShare = async (
 };
 
 /**
- * Reply under today's pinned comment on the player's behalf: the result
- * line, then their own sentence. Only ever called from its own button, once
- * a day, and never needed to go on playing.
+ * Reply under today's pinned comment on the player's behalf with their
+ * result line. Only ever called from its own button, once a day, and never
+ * needed to go on playing. A refusal by Reddit is GameError 'share-refused'.
  */
 export const share = async (
   deps: Deps,
-  req: Req,
-  text: string
+  req: Req
 ): Promise<{ state: PatchState; share: ShareOutcome }> => {
   const { viewer } = req;
   if (viewer === null) {
@@ -502,14 +505,8 @@ export const share = async (
       share: { verdict: 'login-required' },
     };
   }
-  // The route has done this already. It is done again here because this is
-  // the one place a player's text leaves for Reddit.
-  const own = tidyShareText(text);
-  if (shareTextProblem(own) !== null) {
-    throw new GameError('bad-request', 'that sentence cannot be shared');
-  }
   return withLock(deps, viewer.uid, req.now, async () => {
-    const verdict = await tryShare(deps, req, viewer, own);
+    const verdict = await tryShare(deps, req, viewer);
     const { state } = await readFull(deps, req, true);
     return { state, share: { verdict } };
   });

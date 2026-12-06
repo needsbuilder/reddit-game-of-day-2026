@@ -18,7 +18,7 @@ import type { ViewerId } from '../reddit.ts';
 import { watchedStore } from '../store.memory.ts';
 import type { Store } from '../store.ts';
 import { postTitle } from './daily.ts';
-import { DAY, KEYS, SIT } from './keys.ts';
+import { DAY, KEYS, PAGES, SIT } from './keys.ts';
 import { parsePageRecord, parseSittingRecord } from './records.ts';
 import { bitesOf } from './state.ts';
 import {
@@ -154,7 +154,7 @@ const visit = async (world: World, who: ViewerId, rng: Rng): Promise<void> => {
     }
   }
   if (rng.next() < 0.4) {
-    await insist(() => game.share(reqOf(world, who), 'Never again.'));
+    await insist(() => game.share(reqOf(world, who)));
   }
 };
 
@@ -241,7 +241,9 @@ const inspect = (world: World, day: number, what: string): void => {
       assert.equal(fold.steps[i]?.voided, false, `${what}: a voided old-timer`);
     }
     const last = meta[DAY.open(flush + 1)] === undefined;
-    const page = parsePageRecord(meta[DAY.page(flush)]);
+    const page = parsePageRecord(
+      store.peekHash(KEYS.pages(day))[PAGES.flush(flush)]
+    );
     assert.equal(page !== null, !last, `${what}: the page of flush ${flush}`);
     assert.equal(fold.cracked, !last, `${what}: flush ${flush} cracked`);
     if (page !== null) {
@@ -268,10 +270,28 @@ const inspect = (world: World, day: number, what: string): void => {
   );
   assert.equal(pinned.length, 1, `${what}: the day's pinned comments`);
   assert.equal(pinned[0]?.sticky, true);
-  const replies = reddit.comments
-    .filter((c) => c.asUser && c.parent === pinned[0]?.id)
-    .map((c) => c.text.split(' ')[0]);
-  assert.equal(new Set(replies).size, replies.length, `${what}: replies`);
+  // The reply names nobody, so count them against the players' share marks:
+  // one mark per player, and never more replies than marks.
+  const replies = reddit.comments.filter(
+    (c) => c.asUser && c.parent === pinned[0]?.id
+  );
+  const marks = Object.keys(store.peekHash(KEYS.sittings(day))).filter(
+    (field) => field.startsWith('sh:')
+  );
+  assert.ok(replies.length <= marks.length, `${what}: replies`);
+  const recorded = Object.entries(store.peekHash(KEYS.sittings(day)))
+    .filter(
+      ([field, value]) =>
+        field.startsWith('sh:') && !value.startsWith('pending:')
+    )
+    .map(([, value]) => value);
+  for (const id of recorded) {
+    assert.equal(
+      replies.filter((c) => c.id === id).length,
+      1,
+      `${what}: reply ${id}`
+    );
+  }
 
   // Nothing that names a player is without its expiry, and no lock is left.
   for (const [key, { ttl }] of Object.entries(store.dump())) {

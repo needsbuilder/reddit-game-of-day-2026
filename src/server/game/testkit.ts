@@ -32,7 +32,7 @@ import type { MemoryStore } from '../store.memory.ts';
 import type { Store, StoreOp } from '../store.ts';
 import { createGame } from './index.ts';
 import type { Deps, Game, Req } from './index.ts';
-import { DAY, KEYS, LOG, dayTtlSeconds } from './keys.ts';
+import { DAY, KEYS, LOG, PAGES, dayTtlSeconds } from './keys.ts';
 import { parseJson, parsePageRecord } from './records.ts';
 
 export const SALT = '5a17'.repeat(16);
@@ -65,7 +65,8 @@ export type World = {
 const canonical = (rule: Rule): string => JSON.stringify(parseRule(rule));
 
 // Every rule that is public by now: stored pages of any day, and the last
-// flush of a day that is over (the Field Guide tells those).
+// flush of a day that is over (the Field Guide tells those). The practice
+// flush's rule is never told.
 const secretsOf = (world: World): { sentences: string[]; jsons: string[] } => {
   const { store } = world;
   const launch = store.peekHash(KEYS.cfg)['launch'];
@@ -78,13 +79,28 @@ const secretsOf = (world: World): { sentences: string[]; jsons: string[] } => {
     if (match === null) continue;
     const day = Number(match[1]);
     const meta = store.peekHash(key);
+    const pages = store.peekHash(KEYS.pages(day));
     for (let flush = 1; meta[DAY.open(flush)] !== undefined; flush++) {
-      const page = parsePageRecord(meta[DAY.page(flush)]);
+      const page = parsePageRecord(pages[PAGES.flush(flush)]);
       const opened = parseOpenedFlush(parseJson(meta[DAY.open(flush)]));
       assert.ok(opened !== null, 'an open record is unreadable');
       if (page !== null) told.add(canonical(page.rule));
       else if (day < today) told.add(canonical(opened.rule));
       else hidden.push(opened.rule);
+    }
+    const practice = parseOpenedFlush(parseJson(meta[DAY.practice]));
+    if (practice !== null) hidden.push(practice.rule);
+  }
+  // A wrong call publishes its guess, which may be another flush's rule (a
+  // practice flush's, or a later day's): that is a coincidence, not a leak.
+  for (const key of store.keys()) {
+    if (!key.startsWith('log:')) continue;
+    for (const [field, text] of Object.entries(store.peekHash(key))) {
+      if (field === LOG.counter) continue;
+      const row = parseLogEntry(parseJson(text));
+      if (row !== null && row.kind === 'call' && !row.correct) {
+        told.add(canonical(row.rule));
+      }
     }
   }
   const secret = hidden.filter((rule) => !told.has(canonical(rule)));
@@ -144,7 +160,7 @@ const watched = (world: World, inner: Game): Game => {
     start: (req) => check('start', inner.start(req)),
     eat: (req, species) => check('eat', inner.eat(req, species)),
     call: (req, rule) => check('call', inner.call(req, rule)),
-    share: (req, text) => check('share', inner.share(req, text)),
+    share: (req) => check('share', inner.share(req)),
     lifelist: (req) => check('lifelist', inner.lifelist(req)),
     guide: (req, offset) => check('guide', inner.guide(req, offset)),
     guideDay: (req, day) => check('guideDay', inner.guideDay(req, day)),

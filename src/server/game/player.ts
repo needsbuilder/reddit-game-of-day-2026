@@ -23,11 +23,12 @@ import {
   DAY,
   KEYS,
   NAMES,
+  PLACEHOLDER,
   SIT,
   USER_TTL_SECONDS,
   dayTtlSeconds,
 } from './keys.ts';
-import { viewFlush } from './patch.ts';
+import { expiringHash, viewFlush } from './patch.ts';
 import type { Deps, FlushView, Patch } from './patch.ts';
 import {
   advanceUser,
@@ -44,7 +45,10 @@ import { bitesOf } from './state.ts';
 export type Seat = {
   record: SittingRecord;
   view: FlushView;
-  /** That flush has a stored page: it is closed, whatever its fold says. */
+  /**
+   * That flush is behind the open one: its page is stored and it is closed.
+   * (A flush that is cracked and not yet closed says so in its fold.)
+   */
   closed: boolean;
 };
 
@@ -63,7 +67,8 @@ export const readSeat = async (
     record.flush === patch.open.flush
       ? patch.open
       : await viewFlush(deps.store, patch, record.flush);
-  const closed = patch.meta[DAY.page(record.flush)] !== undefined;
+  // A flush opens only once the one before it has its page.
+  const closed = record.flush < patch.open.flush;
   return { record, view, closed };
 };
 
@@ -148,15 +153,18 @@ export const withLock = async <T>(
 
 // --- names ----------------------------------------------------------------------
 
-/** Set the expiry of the day's two hashes that name players. */
+/**
+ * Make sure the day's two hashes that name players exist and have their
+ * expiry, before anything naming a player is written to them (keys.ts).
+ */
 export const touchDay = async (
   deps: Deps,
   patch: Pick<Patch, 'cfg' | 'day'>,
   now: number
 ): Promise<void> => {
   const seconds = dayTtlSeconds(patch.cfg.launch, patch.day, now);
-  await deps.store.expire(KEYS.sittings(patch.day), seconds);
-  await deps.store.expire(KEYS.names(patch.day), seconds);
+  await expiringHash(deps.store, KEYS.sittings(patch.day), seconds);
+  await expiringHash(deps.store, KEYS.names(patch.day), seconds);
 };
 
 /**
@@ -183,8 +191,9 @@ export const saveFace = async (
   if (avatar !== null && !avatar.startsWith('https://')) avatar = null;
   const text = JSON.stringify({ name: viewer.name, avatar });
   const key = KEYS.names(patch.day);
+  const seconds = dayTtlSeconds(patch.cfg.launch, patch.day, now);
+  await expiringHash(deps.store, key, seconds);
   await deps.store.hSet(key, { [NAMES.forager(viewer.uid)]: text });
-  await deps.store.expire(key, dayTtlSeconds(patch.cfg.launch, patch.day, now));
   return text;
 };
 
@@ -274,8 +283,10 @@ const syncPlayer = async (
 
   const points = dayPoints(sitting);
   const boardKey = KEYS.board(day);
-  await store.zAdd(boardKey, { member: uid, score: points });
+  // Created and expired before the uid goes in (keys.ts).
+  await store.zAdd(boardKey, { member: PLACEHOLDER, score: -1 });
   await store.expire(boardKey, dayTtlSeconds(patch.cfg.launch, day, now));
+  await store.zAdd(boardKey, { member: uid, score: points });
 
   const bites = bitesOf(view.fold, uid);
   if (bites.length > 0) {

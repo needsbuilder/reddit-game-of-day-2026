@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeRule, parseRule } from '../../shared/rules.ts';
+import { describeRule, parseRule, ruleKills } from '../../shared/rules.ts';
 import { theoryRules } from '../engine/index.ts';
 import { describeError } from './errors.ts';
 import { createGame } from './index.ts';
@@ -25,6 +25,7 @@ import {
   player,
   reqOf,
   sameRule,
+  sittingIn,
   standingRules,
 } from './testkit.ts';
 import type { World } from './testkit.ts';
@@ -90,14 +91,30 @@ test('no answer, error or log line of a session tells an open rule', async () =>
   // She was right, and still nothing she is sent says so in the rule's words.
   assert.ok(!JSON.stringify(right).includes(describeRule(hidden)));
 
-  await game.start(reqOf(world, bob));
+  // A call needs a bite first: bob and cat each eat one they survive.
+  // Bob's is the safe one that tells the least, so that theories are left
+  // for him to get wrong.
+  const bobState = (await game.start(reqOf(world, bob))).state;
+  const bobSitting = sittingIn(bobState);
+  const bobBite = bobSitting.hand
+    .filter((id) => !ruleKills(hidden, id))
+    .sort(
+      (a, b) =>
+        (bobSitting.dots[bobSitting.hand.indexOf(a)] ?? 0) -
+        (bobSitting.dots[bobSitting.hand.indexOf(b)] ?? 0)
+    )[0];
+  assert.ok(bobBite !== undefined);
+  await game.eat(reqOf(world, bob), bobBite);
   const wrong = standingRules(foldOf(world, 1)).find(
     (r) => !sameRule(r, hidden)
   );
   assert.ok(wrong !== undefined);
   await game.call(reqOf(world, bob), wrong);
   await game.call(reqOf(world, player('cat')), wrong);
-  await game.start(reqOf(world, player('cat')));
+  const catState = (await game.start(reqOf(world, player('cat')))).state;
+  const catBite = pick(world, catState, 'safe');
+  assert.ok(catBite !== null);
+  await game.eat(reqOf(world, player('cat')), catBite);
   const refused = await game.call(reqOf(world, player('cat')), wrong);
   assert.equal(refused.call.verdict, 'ruled-out');
   const hand =
@@ -105,7 +122,7 @@ test('no answer, error or log line of a session tells an open rule', async () =>
   for (const species of hand.slice(0, 3)) {
     await game.eat(reqOf(world, null, { guest }), species);
   }
-  await game.share(reqOf(world, ann), 'Well.');
+  await game.share(reqOf(world, ann));
   await game.lifelist(reqOf(world, ann));
   await game.guide(reqOf(world, ann), 0);
   await game.guideDay(reqOf(world, ann), 1);

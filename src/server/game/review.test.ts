@@ -8,12 +8,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { LogEntry } from '../../shared/log.ts';
 import { ruleKills } from '../../shared/rules.ts';
+import { SPECIES_COUNT } from '../../shared/species.ts';
 import { MAX_SEEDS, judgeTasting } from '../engine/index.ts';
 import type { ViewerId } from '../reddit.ts';
 import { watchedStore } from '../store.memory.ts';
 import type { Store, StoreOp } from '../store.ts';
 import { GameError } from './errors.ts';
-import { DAY, KEYS, LOG } from './keys.ts';
+import { DAY, KEYS, LOG, PAGES } from './keys.ts';
 import {
   DAY_MS,
   HOUR,
@@ -265,7 +266,21 @@ const overtaken = async (
   const bob = player('bob');
   const annState = (await world.game.start(reqOf(world, ann))).state;
   const bobState = (await world.game.start(reqOf(world, bob))).state;
-  // Bob has eaten once, so that he has something to call with.
+  // Bob has eaten once, so that he may call: a mushroom both standing
+  // theories call safe, which moves nothing.
+  const fold = foldOf(world, 1);
+  const rules = standingRules(fold);
+  const eaten = fold.entries.flatMap((e) =>
+    e.kind === 'eat' ? [e.species] : []
+  );
+  let quiet = -1;
+  for (let id = 0; id < SPECIES_COUNT && quiet < 0; id++) {
+    if (eaten.includes(id) || sittingIn(bobState).hand.includes(id)) continue;
+    if (rules.every((rule) => !ruleKills(rule, id))) quiet = id;
+  }
+  assert.ok(quiet >= 0);
+  await writeBite(world, 1, bob, quiet);
+  assert.equal(foldOf(world, 1).standing.count, 2);
   const isRow = (op: StoreOp, key: string, detail: string): boolean =>
     op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter;
 
@@ -508,8 +523,8 @@ test('a sitting record never outlives its expiry, even when the start fails', as
 test('a day whose last request failed is finished the next morning', async () => {
   let failPage = false;
   const world = createWorld(MONDAY + 5 * MINUTE, (store) =>
-    watchedStore(store, (op, key, detail) => {
-      if (failPage && op === 'hSetNX' && detail === DAY.page(1)) {
+    watchedStore(store, (op, key) => {
+      if (failPage && op === 'hSetNX' && key === KEYS.pages(1)) {
         throw new Error(`the store is having a moment (${key})`);
       }
     })
@@ -522,13 +537,17 @@ test('a day whose last request failed is finished the next morning', async () =>
   const lived = !ruleKills(openedOf(world, 1).rule, species);
 
   // Half a second before midnight her bite cracks the flush, and the store
-  // fails before the page is stored: the request answers 503.
+  // fails before the page is stored. The bite is in the Log, so it is
+  // answered all the same: the flush shows as cracked and still closing.
   world.clock.now = MONDAY + DAY_MS - 500;
   failPage = true;
-  await assert.rejects(world.game.eat(reqOf(world, ann), species));
+  const cracking = await world.game.eat(reqOf(world, ann), species);
   failPage = false;
+  assert.equal(cracking.eat.verdict, 'ok');
+  assert.equal(cracking.state.flush.closing, true);
+  assert.equal(cracking.state.flush.flush, 1);
   assert.ok(foldOf(world, 1).cracked);
-  assert.equal(world.store.peekHash(KEYS.day(1))[DAY.page(1)], undefined);
+  assert.equal(world.store.peekHash(KEYS.pages(1))[PAGES.flush(1)], undefined);
 
   // Nobody comes back until the next day.
   world.clock.now = MONDAY + DAY_MS + 9 * HOUR;

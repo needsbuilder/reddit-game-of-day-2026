@@ -1,7 +1,11 @@
 // The rules of the table: what a forager may still do in their sitting, asked
 // before an action is judged. The fold enforces the same rules after the fact
 // (it voids what breaks them), so a route that checks here first and a Log
-// that was raced past the check end up agreeing.
+// that was raced past the check end up agreeing. One rule is asked here only:
+// a call needs a bite first ('eat-first'). It concerns one forager's own
+// rows, which never race (the server runs each player's actions under a
+// lock), and leaving it out of the fold keeps every Log already written
+// folding as it did.
 
 import { MAX_BITES } from '../../shared/log.ts';
 import type { LogEntry, Sitting } from '../../shared/log.ts';
@@ -10,12 +14,11 @@ import { guessStatus, refutedBy } from './fold.ts';
 import type { Fold } from './fold.ts';
 
 /**
- * The one uid every logged-out visitor plays under. Guests share a single
- * plate per flush and their bites are not logged, so all guests together can
- * learn at most five fates the Log does not show. Deal that plate from the
- * opening (foldFlush(opened, [])), which never changes. Never deal a guest
- * hand by a per-visitor id, or from the Log of the moment: a cookie-dropping
- * script would get a fresh plate, and fresh fates, on every request.
+ * The one uid every logged-out visitor plays under. Guests do not play
+ * today's flush at all: they play the day's practice flush, a puzzle of its
+ * own opened from practiceSalt(salt), so nothing a guest is told says
+ * anything about a real flush. One shared plate per day, dealt from the
+ * practice flush's opening; their bites are judged and never logged.
  */
 export const GUEST_UID = 'guest';
 
@@ -49,14 +52,19 @@ export const checkTasting = (
  *                   field guide excludes it)
  */
 export type CallCheck =
-  | { verdict: 'ok' | 'cracked' | 'already-called' | 'not-a-theory' }
+  | {
+      verdict:
+        'ok' | 'cracked' | 'already-called' | 'eat-first' | 'not-a-theory';
+    }
   | { verdict: 'ruled-out'; by: LogEntry | null };
 
 /**
- * May this forager make this call now? The dead may (a posthumous call). A
- * guess that cannot be right is refused before it is spent: a wrong call
- * costs half the bank, so the game does not take one it already knows is
- * wrong. `by` is client-safe: it is a Log entry.
+ * May this forager make this call now? Only after a bite, alive or dead
+ * ('eat-first'): every call then follows a tasting with a risk in it, so a
+ * handful of fresh accounts cannot settle a flush by calling alone. The dead
+ * may call (a posthumous call). A guess that cannot be right is refused
+ * before it is spent: a wrong call costs half the bank, so the game does not
+ * take one it already knows is wrong. `by` is client-safe: it is a Log entry.
  */
 export const checkCall = (
   fold: Fold,
@@ -65,6 +73,7 @@ export const checkCall = (
 ): CallCheck => {
   if (fold.cracked) return { verdict: 'cracked' };
   if (sitting.called) return { verdict: 'already-called' };
+  if (sitting.eaten.length === 0) return { verdict: 'eat-first' };
   const status = guessStatus(fold, guess);
   if (status === 'not-a-theory') return { verdict: 'not-a-theory' };
   if (status === 'ruled-out') {

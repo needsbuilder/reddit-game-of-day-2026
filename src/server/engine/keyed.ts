@@ -74,6 +74,16 @@ export const keyedRng = (
   ]);
 };
 
+/**
+ * A salt of its own for one purpose, derived from the installation's:
+ * HMAC-SHA256(salt, purpose) as 64 hex characters. Everything keyed by it is
+ * unrelated to everything keyed by the salt itself.
+ */
+export const derivedSalt = (salt: string, purpose: string): string => {
+  checkSalt(salt);
+  return createHmac('sha256', salt).update(purpose).digest('hex');
+};
+
 /** One uniformly chosen element. */
 export const pickOne = <T>(rng: Rng, items: readonly T[]): T => {
   const item = items[rng.int(items.length)];

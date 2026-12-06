@@ -58,7 +58,7 @@ const summarise = (world: World): Record<string, unknown> => {
             opened.rule,
             opened.seeds.map((seed) => [seed.who.uid, seed.species, seed.fate]),
           ];
-        } else if (key.startsWith('day:') && field.startsWith('page:')) {
+        } else if (key.startsWith('pages:')) {
           const page = parsePageRecord(text);
           assert.ok(page !== null);
           fields[field] = { ...page, closedAt: 0 };
@@ -96,6 +96,19 @@ type Scene = {
   settle: () => Promise<void>;
 };
 
+// Every key that names a player has its expiry, whatever has just failed
+// (keys.ts: the expiry is set before the name goes in).
+const assertNamesExpire = (world: World, what: string): void => {
+  for (const [key, { ttl, value }] of Object.entries(world.store.dump())) {
+    const names = key.includes('t2_') || JSON.stringify(value).includes('t2_');
+    if (names)
+      assert.ok(
+        ttl !== null,
+        `${what}: ${key} names a player and has no expiry`
+      );
+  }
+};
+
 // Run the scene once cleanly to learn how many store calls the action makes
 // and where the store ends up, then once per call with that call failing.
 const sweep = async (
@@ -123,6 +136,7 @@ const sweep = async (
       assert.equal(error.message, 'the store is having a moment');
     }
     fault.disarm();
+    assertNamesExpire(scene.world, `a failure at call ${n} of ${calls}`);
     await scene.settle();
     assert.deepEqual(
       summarise(scene.world),
@@ -278,11 +292,11 @@ test('a share survives a failure at any store call', async () => {
     await world.game.eat(reqOf(world, ann), bite);
     return {
       world,
-      act: () => world.game.share(reqOf(world, ann), 'Never again.'),
+      act: () => world.game.share(reqOf(world, ann)),
       settle: async () => {
         // Past the lock, and past the minute a claim on the share is held.
         world.clock.now += 61_000;
-        const retry = await world.game.share(reqOf(world, ann), 'Never again.');
+        const retry = await world.game.share(reqOf(world, ann));
         assert.ok(['ok', 'already-shared'].includes(retry.share.verdict));
         assert.equal(sittingIn(retry.state).shared, true);
         // One pinned comment and one reply, whatever happened.

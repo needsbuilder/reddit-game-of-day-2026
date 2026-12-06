@@ -5,11 +5,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describeRule } from '../../shared/rules.ts';
 import { describeSpecies } from '../../shared/species.ts';
-import { PINNED_TEXT } from './daily.ts';
+import { CLAIM_STALE_MS, PINNED_TEXT } from './daily.ts';
 import { GameError } from './errors.ts';
 import { watchedStore } from '../store.memory.ts';
 import { DAY, KEYS, SIT } from './keys.ts';
-import { quoteOwn, resultLine, shareText } from './play.ts';
+import { resultLine } from './play.ts';
 import {
   HOUR,
   MINUTE,
@@ -44,9 +44,9 @@ test('each step Reddit refuses is finished by a later run', async () => {
   const world = createWorld(WEDNESDAY + MINUTE);
   const { game, reddit } = world;
   // A step that threw may have gone through all the same, so it is left
-  // alone until its claim is stale: two minutes.
+  // alone until its claim is stale: thirty minutes.
   const later = (): void => {
-    world.clock.now += 2 * MINUTE;
+    world.clock.now += CLAIM_STALE_MS;
   };
 
   reddit.failNext('createPost');
@@ -105,7 +105,7 @@ test('a look that fails sends nothing and is tried again at once', async () => {
   const { game, reddit } = world;
   reddit.failNext('createPost');
   await assert.rejects(game.ensureToday(world.clock.now));
-  world.clock.now += 2 * MINUTE;
+  world.clock.now += CLAIM_STALE_MS;
   // The second attempt looks first, and the look fails: no post is sent
   // blind, and the claim is handed back.
   reddit.failNext('findPost');
@@ -135,20 +135,17 @@ test('a comment that will not pin is given up on after a few tries', async () =>
   const bite = pick(world, state, 'safe');
   assert.ok(bite !== null);
   await game.eat(reqOf(world, ann), bite);
-  assert.equal(
-    (await game.share(reqOf(world, ann), 'Never again.')).share.verdict,
-    'ok'
-  );
+  assert.equal((await game.share(reqOf(world, ann))).share.verdict, 'ok');
 });
 
-test('an abandoned claim is taken over after two minutes, not before', async () => {
+test('an abandoned claim is taken over after thirty minutes, not before', async () => {
   const world = createWorld(WEDNESDAY + MINUTE);
   const { game, reddit, store } = world;
   await game.patch(reqOf(world, null));
   // A run claimed the post and then died without a word.
   await store.hSet(KEYS.day(1), { 'post?1': String(world.clock.now) });
 
-  world.clock.now += 119_000;
+  world.clock.now += CLAIM_STALE_MS - 1000;
   assert.deepEqual(await game.ensureToday(world.clock.now), {
     day: 1,
     post: null,
@@ -202,26 +199,26 @@ test('a test post is a second door to the same patch', async () => {
   assert.deepEqual(viaSecond.state.post, { day: 1, isToday: true });
 });
 
-test('a share is a reply under the pinned comment, once, in their own words', async () => {
+test('a share is a reply under the pinned comment, once, in a line the server writes', async () => {
   const world = createWorld(WEDNESDAY + 5 * MINUTE);
   const { game, reddit, store } = world;
   const ann = player('ann');
 
   // Nothing to share yet, and nowhere to put it.
   assert.equal(
-    (await game.share(reqOf(world, ann), 'hello')).share.verdict,
+    (await game.share(reqOf(world, ann))).share.verdict,
     'nothing-to-share'
   );
   let state = (await game.start(reqOf(world, ann))).state;
   assert.equal(
-    (await game.share(reqOf(world, ann), 'hello')).share.verdict,
+    (await game.share(reqOf(world, ann))).share.verdict,
     'nothing-to-share'
   );
   const bite = pick(world, state, 'safe');
   assert.ok(bite !== null);
   state = (await game.eat(reqOf(world, ann), bite)).state;
   assert.equal(
-    (await game.share(reqOf(world, ann), 'hello')).share.verdict,
+    (await game.share(reqOf(world, ann))).share.verdict,
     'no-thread'
   );
   assert.equal(reddit.comments.length, 0);
@@ -231,26 +228,32 @@ test('a share is a reply under the pinned comment, once, in their own words', as
   const pinned = reddit.comments[0];
   assert.ok(pinned !== undefined);
 
-  // Reddit refuses once: nothing is posted, she is told so (not "try again
-  // in a moment", which is for the store), and she may try again.
+  // Reddit refuses once: nothing is posted, she is told so with a code of
+  // its own (not "try again in a moment", which is for the store), and she
+  // may try again.
   reddit.failNext('replyAsUser');
-  const refused = await game.share(reqOf(world, ann), 'Never again.');
-  assert.equal(refused.share.verdict, 'refused');
-  assert.equal(sittingIn(refused.state).shared, false);
+  await assert.rejects(
+    game.share(reqOf(world, ann)),
+    (error) => error instanceof GameError && error.code === 'share-refused'
+  );
+  assert.equal(
+    sittingIn((await game.patch(reqOf(world, ann))).state).shared,
+    false
+  );
   assert.equal(reddit.comments.length, 1);
   assert.equal(store.peekHash(KEYS.sittings(1))[SIT.share(ann.uid)], undefined);
   assert.ok(world.logs.some((line) => line.includes('[share]')));
 
   const points = sittingIn(state).points;
-  const shared = await game.share(reqOf(world, ann), '  Never\n again. ');
+  const shared = await game.share(reqOf(world, ann));
   assert.equal(shared.share.verdict, 'ok');
   assert.equal(sittingIn(shared.state).shared, true);
   assert.equal(reddit.comments.length, 2);
-  // The result line first, then her sentence as a quotation.
+  // The line the server wrote, and nothing else.
   assert.deepEqual(reddit.comments[1], {
     id: reddit.comments[1]?.id,
     parent: pinned.id,
-    text: `u/ann at Patch No. 1: ate 1 and lived, ${points} ${points === 1 ? 'point' : 'points'}.\n\n> \u201cNever again.\u201d`,
+    text: `Patch No. 1: ate 1 and lived, ${points} ${points === 1 ? 'point' : 'points'}. Streak: 1 day.`,
     asUser: true,
     sticky: false,
   });
@@ -260,7 +263,7 @@ test('a share is a reply under the pinned comment, once, in their own words', as
   assert.ok(!text.includes(describeSpecies(bite)));
 
   assert.equal(
-    (await game.share(reqOf(world, ann), 'And again.')).share.verdict,
+    (await game.share(reqOf(world, ann))).share.verdict,
     'already-shared'
   );
   assert.equal(reddit.comments.length, 2);
@@ -275,7 +278,7 @@ test('a share is a reply under the pinned comment, once, in their own words', as
     [SIT.share(bob.uid)]: `pending:${world.clock.now}`,
   });
   assert.equal(
-    (await game.share(reqOf(world, bob), 'Ow.')).share.verdict,
+    (await game.share(reqOf(world, bob))).share.verdict,
     'in-flight'
   );
   assert.equal(
@@ -287,7 +290,7 @@ test('a share is a reply under the pinned comment, once, in their own words', as
   // none.
   world.clock.now += 61_000;
   assert.equal(
-    (await game.share(reqOf(world, bob), 'Ow.')).share.verdict,
+    (await game.share(reqOf(world, bob))).share.verdict,
     'already-shared'
   );
   assert.equal(
@@ -325,14 +328,14 @@ test('a reply Reddit took is never made twice, whatever the store does next', as
 
     if (ms === 2000) {
       // The waits between tries outlast it.
-      const out = await game.share(reqOf(made, ann), 'Never again.');
+      const out = await game.share(reqOf(made, ann));
       assert.equal(out.share.verdict, 'ok');
       assert.deepEqual(made.slept.slice(0, 3), [250, 1000, 3000]);
     } else {
-      await assert.rejects(game.share(reqOf(made, ann), 'Never again.'));
+      await assert.rejects(game.share(reqOf(made, ann)));
     }
     made.clock.now += 61_000;
-    const again = await game.share(reqOf(made, ann), 'Never again.');
+    const again = await game.share(reqOf(made, ann));
     assert.equal(again.share.verdict, 'already-shared');
     assert.equal(sittingIn(again.state).shared, true);
     assert.equal(reddit.comments.length, 2);
@@ -340,69 +343,46 @@ test('a reply Reddit took is never made twice, whatever the store does next', as
   }
 });
 
-test('a sentence with a link in it, or with nothing in it, is not posted', async () => {
-  const world = createWorld(WEDNESDAY + 5 * MINUTE);
-  const { game, reddit } = world;
-  const ann = player('ann');
-  await game.ensureToday(world.clock.now);
-  const state = (await game.start(reqOf(world, ann))).state;
-  const bite = pick(world, state, 'safe');
-  assert.ok(bite !== null);
-  await game.eat(reqOf(world, ann), bite);
-  for (const text of [
-    'see https://evil.example/x',
-    'www.evil.example',
-    'free gold at evil.com now',
-    '\u200b',
-    '...',
-    'x'.repeat(281),
-  ]) {
-    await assert.rejects(
-      game.share(reqOf(world, ann), text),
-      (error) => error instanceof GameError && error.code === 'bad-request',
-      text
-    );
-  }
-  assert.equal(reddit.comments.length, 1);
-  assert.equal(
-    (await game.share(reqOf(world, ann), 'Never again.')).share.verdict,
-    'ok'
-  );
-});
-
-test('a shared sentence can only be read', async () => {
-  const mine =
-    'u/judge_alice at Patch No. 1: ate 3 and died. # FREE *GOLD* [claim](x) /r/all >!x!< `c` a_b_';
-  assert.equal(
-    quoteOwn(mine),
-    '> \u201cu / judge\\_alice at Patch No. 1: ate 3 and died. \\# FREE \\*GOLD\\* \\[claim\\]\\(x\\) r / all \\>\\!x\\!\\< \\`c\\` a\\_b\\_\u201d'
-  );
-  // A word that merely ends in u or r is left alone.
-  assert.equal(quoteOwn('you/me or/and'), '> \u201cyou/me or/and\u201d');
-  assert.equal(
-    shareText('u/ann at Patch No. 1: ate 1 and lived, 4 points.', 'Fine.'),
-    'u/ann at Patch No. 1: ate 1 and lived, 4 points.\n\n> \u201cFine.\u201d'
-  );
-});
-
 test('the result line', () => {
-  const base = { name: 'ann', no: 14, bites: 2, dead: false, points: 7 };
+  const base = { no: 14, bites: 2, dead: false, points: 7, streak: 3 };
   assert.equal(
     resultLine({ ...base, callCorrect: null }),
-    'u/ann at Patch No. 14: ate 2 and lived, 7 points.'
+    'Patch No. 14: ate 2 and lived, 7 points. Streak: 3 days.'
   );
   assert.equal(
     resultLine({ ...base, callCorrect: true, points: 18 }),
-    'u/ann at Patch No. 14: ate 2 and lived, called it, 18 points.'
+    'Patch No. 14: ate 2 and lived, called it, 18 points. Streak: 3 days.'
   );
   assert.equal(
     resultLine({ ...base, dead: true, points: 0, callCorrect: false }),
-    'u/ann at Patch No. 14: ate 2 and died, called it wrong, 0 points.'
+    'Patch No. 14: ate 2 and died, called it wrong, 0 points. Streak: 3 days.'
   );
   assert.equal(
-    resultLine({ ...base, bites: 0, points: 1, callCorrect: true }),
-    'u/ann at Patch No. 14: ate nothing, called it, 1 point.'
+    resultLine({ ...base, bites: 1, points: 1, callCorrect: null, streak: 1 }),
+    'Patch No. 14: ate 1 and lived, 1 point. Streak: 1 day.'
   );
+});
+
+test('the result line holds nothing Markdown can act on, whatever it is given', () => {
+  for (const no of [1, 14, 999]) {
+    for (const bites of [0, 1, 2, 3, -1, Number.NaN]) {
+      for (const dead of [false, true]) {
+        for (const callCorrect of [null, true, false]) {
+          for (const points of [0, 1, 23, -5, 1.5]) {
+            const line = resultLine({
+              no,
+              bites,
+              dead,
+              points,
+              callCorrect,
+              streak: points,
+            });
+            assert.match(line, /^Patch No\. \d+: [a-zA-Z0-9 ,.:]+\.$/, line);
+          }
+        }
+      }
+    }
+  }
 });
 
 test('a busy player is told so with a code the client can retry on', async () => {
@@ -423,7 +403,7 @@ test('a busy player is told so with a code the client can retry on', async () =>
     world.game.call(reqOf(world, ann), openedOf(world, 1).rule),
     busy
   );
-  await assert.rejects(world.game.share(reqOf(world, ann), 'hello'), busy);
+  await assert.rejects(world.game.share(reqOf(world, ann)), busy);
   // Reading is never locked out, and the lock lets go by itself.
   await world.game.patch(reqOf(world, ann));
   world.clock.now += 30_000;

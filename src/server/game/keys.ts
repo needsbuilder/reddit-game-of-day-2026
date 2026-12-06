@@ -10,10 +10,10 @@
 //   day:{d}            hash     open:{f}     the OpenedFlush record (hidden
 //                                            rule, seeds, barred). hSetNX:
 //                                            the single act of opening.
-//                               page:{f}     the field-guide page of a
-//                                            cracked flush (rule, tallies,
-//                                            honours without names). hSetNX:
-//                                            the single act of closing.
+//                               practice     the day's practice flush, the
+//                                            one guests play (an OpenedFlush
+//                                            keyed by practiceSalt; hidden
+//                                            rule). hSetNX, read back.
 //                               closed:{f}   '1' once the page is indexed in
 //                                            `guide` and its names are saved.
 //                               otd:{f}      the old-timers whose death in
@@ -31,6 +31,14 @@
 //                                            claims on those two steps: the
 //                                            time the n-th attempt began, or
 //                                            'failed' (daily.ts).
+//   pages:{d}          hash     {f}          the field-guide page of a
+//                                            cracked flush (rule, tallies,
+//                                            honours without names, the
+//                                            day's running totals). hSetNX:
+//                                            the single act of closing. Kept
+//                                            apart from day:{d}, which every
+//                                            request reads whole: a request
+//                                            reads only the latest few.
 //   guide              zset     member '{d}.{f}', score d * 1000 + f: one per
 //                               cracked flush, for the Field Guide's paging.
 //   otdeaths           hash     old-timer uid -> lifetime deaths ("Ambrose,
@@ -51,10 +59,16 @@
 //                                          'pending:{ms}' while it is posted
 //   names:{d}          hash     u:{uid}    { name, avatar } of a forager
 //                               h:{f}      who won a cracked flush's honours
-//   board:{d}          zset     member uid, score the day's points
-//   A hash or sorted set gets its expiry in a second command, right after
-//   its first write. If the store fails between the two, the half-hourly
-//   tick sets it (daily.ts, refreshExpiries: today and yesterday).
+//   board:{d}          zset     member uid, score the day's points (and
+//                               PLACEHOLDER at -1, never shown)
+//   Each of these gets its expiry BEFORE anything that names a player is
+//   written to it, so no failure can leave a name without one: the Log hash
+//   is created by its seq counter, then expired, then given rows; sit:,
+//   names: and board: are created by a placeholder (field or member
+//   PLACEHOLDER, naming nobody), then expired, then written (player.ts,
+//   expiringDayKey). The expiry is applied again on later writes, and the
+//   half-hourly tick refreshes today's and yesterday's (daily.ts,
+//   refreshExpiries).
 //
 // EXPIRE 30 DAYS AFTER THE PLAYER LAST FORAGED
 //   user:{uid}         string   streak state and lifetime numbers, as JSON
@@ -80,6 +94,7 @@ export const KEYS = {
   guide: 'guide',
   oldTimerCounts: 'otdeaths',
   day: (day: number): string => `day:${day}`,
+  pages: (day: number): string => `pages:${day}`,
   log: (day: number, flush: number): string => `log:${day}:${flush}`,
   sittings: (day: number): string => `sit:${day}`,
   names: (day: number): string => `names:${day}`,
@@ -93,7 +108,7 @@ export const KEYS = {
 /** Fields of day:{d}. */
 export const DAY = {
   open: (flush: number): string => `open:${flush}`,
-  page: (flush: number): string => `page:${flush}`,
+  practice: 'practice',
   closed: (flush: number): string => `closed:${flush}`,
   oldTimersDead: (flush: number): string => `otd:${flush}`,
   before: 'before',
@@ -103,6 +118,17 @@ export const DAY = {
   comment: 'comment',
   pinned: 'pinned',
 } as const;
+
+/** Fields of pages:{d}. */
+export const PAGES = {
+  flush: (flush: number): string => String(flush),
+} as const;
+
+/**
+ * The field (of sit:{d} and names:{d}) or member (of board:{d}) that creates
+ * a per-day key before its expiry is set. It names nobody.
+ */
+export const PLACEHOLDER = '_';
 
 /** Fields of log:{d}:{f}. */
 export const LOG = {

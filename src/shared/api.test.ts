@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  MAX_SHARE_LENGTH,
   encodeGuest,
   parseCallRequest,
   parseEatRequest,
@@ -11,8 +10,6 @@ import {
   parsePostCard,
   parseShareRequest,
   parseStartRequest,
-  shareTextProblem,
-  tidyShareText,
 } from './api.ts';
 
 test('a guest token goes round, and junk does not parse', () => {
@@ -96,61 +93,13 @@ test('request bodies are taken strictly', () => {
   assert.equal(parseCallRequest({ rule: 'ring' }), null);
   assert.equal(parseCallRequest(null), null);
 
-  // A share needs the player's own sentence, trimmed and of a sane length.
-  assert.deepEqual(parseShareRequest({ text: '  Never again. ' }), {
-    text: 'Never again.',
-  });
-  assert.equal(parseShareRequest({ text: '' }), null);
-  assert.equal(parseShareRequest({ text: '   \n ' }), null);
-  assert.equal(
-    parseShareRequest({ text: 'x'.repeat(MAX_SHARE_LENGTH + 1) }),
-    null
-  );
-  assert.ok(parseShareRequest({ text: 'x'.repeat(MAX_SHARE_LENGTH) }) !== null);
-  assert.equal(parseShareRequest({ text: 'hi', line: 'forged' }), null);
-  assert.equal(parseShareRequest({ text: 5 }), null);
-});
-
-test('a shared sentence is tidied to one plain line, and must say something', () => {
-  // Line breaks, tabs, control and invisible characters all become spaces.
-  assert.equal(
-    tidyShareText('  Never\n\n# again\t\u200b.\u2028 \u202e '),
-    'Never # again .'
-  );
-  assert.deepEqual(parseShareRequest({ text: 'one\r\ntwo' }), {
-    text: 'one two',
-  });
-  // Nothing but invisible characters or punctuation is nothing.
-  assert.equal(shareTextProblem(tidyShareText('\u200b')), 'empty');
-  assert.equal(shareTextProblem(tidyShareText('\u2060\ufeff')), 'empty');
-  assert.equal(shareTextProblem('...!'), 'empty');
-  assert.equal(parseShareRequest({ text: '\u200b' }), null);
-  // Links are refused, with or without a scheme.
-  for (const text of [
-    'read https://evil.example/x now',
-    'HTTP://EVIL.EXAMPLE',
-    'www.evil.example',
-    'free gold at evil.com',
-    'ftp://x',
-  ]) {
-    assert.equal(shareTextProblem(text), 'link', text);
-    assert.equal(parseShareRequest({ text }), null, text);
-  }
-  // A sentence that only looks a little like one is fine.
-  for (const text of [
-    'Never again.',
-    'Ate 3. Died once. It was the ring.Come on.',
-    'It was the com, the net and the org.',
-    'u/someone told me so',
-  ]) {
-    assert.equal(shareTextProblem(text), null, text);
-  }
-  assert.equal(shareTextProblem('x'.repeat(MAX_SHARE_LENGTH + 1)), 'too-long');
-  // A body far beyond a sentence is not even tidied.
-  assert.equal(
-    parseShareRequest({ text: ' '.repeat(9 * MAX_SHARE_LENGTH) + 'x' }),
-    null
-  );
+  // A share takes nothing: the server writes the line. Any text is refused.
+  assert.deepEqual(parseShareRequest(undefined), {});
+  assert.deepEqual(parseShareRequest(null), {});
+  assert.deepEqual(parseShareRequest({}), {});
+  assert.equal(parseShareRequest({ text: 'Never again.' }), null);
+  assert.equal(parseShareRequest({ line: 'forged' }), null);
+  assert.equal(parseShareRequest('text'), null);
 });
 
 test("a post's card is read from its postData, and nothing else is", () => {

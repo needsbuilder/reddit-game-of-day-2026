@@ -20,10 +20,13 @@
 // run by any number of requests at once and repeated after any failure: it
 // picks up wherever the last one stopped.
 //
-// What may fail without failing the request: steps 2 and 4 and the count of
-// the old-timers' deaths. They are housekeeping, the next request does them
-// anyway, and a patch can be read without them. Opening a flush and closing a
-// cracked one must succeed: without them the state would not hold together.
+// What may fail without failing the request: every write after today's first
+// flush is open. Steps 2 and 4 and the count of the old-timers' deaths are
+// housekeeping that the next request does anyway. Step 5 is more than that,
+// but a read can still be answered without it: the cracked flush is handed
+// back as it is, marked `closing`, and the next request closes it and opens
+// the next. Only a pass that cannot read, or cannot open the day's first
+// flush (there is nothing to show without it), fails.
 //
 // Two races are known and left in, because nothing is lost or doubled by
 // them. An old-timer's row can still land in a flush in the instant between
@@ -50,8 +53,18 @@ import type { Fold, OpenedFlush } from '../engine/index.ts';
 import type { RedditPort } from '../reddit.ts';
 import type { Store } from '../store.ts';
 import { describeError } from './errors.ts';
-import { DAY, KEYS, LOG, NAMES, dayStartMs, dayTtlSeconds } from './keys.ts';
 import {
+  DAY,
+  KEYS,
+  LOG,
+  NAMES,
+  PAGES,
+  PLACEHOLDER,
+  dayStartMs,
+  dayTtlSeconds,
+} from './keys.ts';
+import {
+  NO_TOTALS,
   pageRecordOf,
   parseCfg,
   parseJson,
@@ -83,8 +96,14 @@ export type Patch = {
   day: number;
   /** day:{d} as read (and updated) by this pass. */
   meta: Record<string, string>;
-  /** The flush that is open now. Never cracked. */
+  /** The day's latest flush: the one that is open now. Not cracked, unless `closing`. */
   open: FlushView;
+  /**
+   * `open` is cracked, and this pass could not store its page or open the
+   * flush after it (the store refused a write). Read it, show it, but begin
+   * no sitting and take no call on it; the next request moves on.
+   */
+  closing: boolean;
 };
 
 const utcDate = (now: number): string =>
@@ -251,7 +270,7 @@ const appendOldTimer = async (
     ts,
   });
   // Looked at last, as near to the write as it can be.
-  const page = await store.hGet(KEYS.day(patch.day), DAY.page(view.flush));
+  const page = await store.hGet(KEYS.pages(patch.day), PAGES.flush(view.flush));
   if (page !== undefined) return null;
   const field = LOG.oldTimer(k);
   if ((await store.hSetNX(key, field, JSON.stringify(row))) === 1) return row;
@@ -364,6 +383,33 @@ const honourNamesOf = (
   return { canary: whoAt(page.canary), calledIt: whoAt(page.calledIt) };
 };
 
+/**
+ * Make sure a per-day hash that will name players has its expiry before it
+ * does: create it with a placeholder field that names nobody, then expire it.
+ * Expire on a missing key does nothing, so the placeholder comes first.
+ */
+export const expiringHash = async (
+  store: Store,
+  key: string,
+  seconds: number
+): Promise<void> => {
+  await store.hSetNX(key, PLACEHOLDER, '1');
+  await store.expire(key, seconds);
+};
+
+// The day's totals before a flush: the running totals on the page before it.
+const totalsBefore = async (
+  store: Store,
+  day: number,
+  flush: number
+): Promise<Record<'tastings' | 'fed' | 'dead', number>> => {
+  if (flush <= 1) return NO_TOTALS;
+  const page = parsePageRecord(
+    await store.hGet(KEYS.pages(day), PAGES.flush(flush - 1))
+  );
+  return page === null ? NO_TOTALS : page.dayTotals;
+};
+
 // Close a cracked flush. Storing the page (hSetNX) is the single act of
 // closing. The rest can be repeated: index the page in the Field Guide, save
 // the names of its honours where they will expire, and mark it done.
@@ -375,21 +421,22 @@ const closeFlush = async (
 ): Promise<void> => {
   const { store } = deps;
   const { day, meta } = patch;
-  const dayKey = KEYS.day(day);
-  const pageField = DAY.page(view.flush);
-  if (meta[pageField] === undefined) {
-    const record = pageRecordOf(view.flush, view.fold, now);
-    await store.hSetNX(dayKey, pageField, JSON.stringify(record));
-    const stored = await store.hGet(dayKey, pageField);
-    if (stored === undefined) {
-      throw new Error(`day ${day} flush ${view.flush} did not close`);
-    }
-    meta[pageField] = stored;
-  }
   const closedField = DAY.closed(view.flush);
   if (meta[closedField] === '1') return;
 
-  const page = parsePageRecord(meta[pageField]);
+  const pagesKey = KEYS.pages(day);
+  const pageField = PAGES.flush(view.flush);
+  let stored = await store.hGet(pagesKey, pageField);
+  if (stored === undefined) {
+    const before = await totalsBefore(store, day, view.flush);
+    const record = pageRecordOf(view.flush, view.fold, now, before);
+    await store.hSetNX(pagesKey, pageField, JSON.stringify(record));
+    stored = await store.hGet(pagesKey, pageField);
+    if (stored === undefined) {
+      throw new Error(`day ${day} flush ${view.flush} did not close`);
+    }
+  }
+  const page = parsePageRecord(stored);
   if (page === null) {
     throw new Error(`the page of day ${day} flush ${view.flush} is unreadable`);
   }
@@ -398,11 +445,15 @@ const closeFlush = async (
     score: day * 1000 + view.flush,
   });
   const namesKey = KEYS.names(day);
+  await expiringHash(
+    store,
+    namesKey,
+    dayTtlSeconds(patch.cfg.launch, day, now)
+  );
   await store.hSet(namesKey, {
     [NAMES.honours(view.flush)]: JSON.stringify(honourNamesOf(view.fold, page)),
   });
-  await store.expire(namesKey, dayTtlSeconds(patch.cfg.launch, day, now));
-  await store.hSet(dayKey, { [closedField]: '1' });
+  await store.hSet(KEYS.day(day), { [closedField]: '1' });
   meta[closedField] = '1';
 };
 
@@ -422,19 +473,21 @@ const finishDay = async (
   const meta = await store.hGetAll(KEYS.day(day));
   const flush = lastOpened(meta);
   if (flush === 0) return;
-  const paged = meta[DAY.page(flush)] !== undefined;
-  if (paged && meta[DAY.closed(flush)] === '1') return;
+  if (meta[DAY.closed(flush)] === '1') return;
   // An unreadable record is not something a later day can mend.
   if (parseOpenedFlush(parseJson(meta[DAY.open(flush)])) === null) return;
   const patch = { cfg, day, meta };
   const view = await viewFlush(store, patch, flush);
-  if (view.fold.contradicted || (!view.fold.cracked && !paged)) return;
+  // Only a cracked flush ever has a page: an uncracked one is the day's
+  // unsolved flush, told by the Field Guide.
+  if (view.fold.contradicted || !view.fold.cracked) return;
   await countOldTimerDeaths(store, patch, view);
   await closeFlush(deps, patch, view, now);
 };
 
 // A flush opened from its seeds alone is never cracked, so one pass closes
-// at most one flush. The limit is only there to make the loop finite.
+// at most one flush (or two, when another request closed one under it). The
+// limit is only there to make the loop finite.
 const MAX_STEPS = 5;
 
 /** Today's patch, put in order. See the top of this file. */
@@ -460,13 +513,14 @@ export const loadPatch = async (deps: Deps, now: number): Promise<Patch> => {
   }
 
   let flush = Math.max(1, lastOpened(meta));
+  // Without the latest flush there is nothing to show: this must succeed.
+  let opened = await ensureOpen(deps, cfg, day, flush, meta, now);
   for (let step = 0; step < MAX_STEPS; step++) {
-    const opened = await ensureOpen(deps, cfg, day, flush, meta, now);
     const rows = await readRows(store, day, flush);
-    // A flush whose page is stored is closed for good: nothing more is added
-    // to it here, and it stays closed whatever its Log says later.
-    const closed = meta[DAY.page(flush)] !== undefined;
-    if (!closed) {
+    let fold = foldFlush(opened, rows);
+    // Only a flush whose Log has cracked it can have a page; one that has
+    // not is open, and the old-timers go first.
+    if (!fold.contradicted && !fold.cracked) {
       let went: 'done' | 'closed' = 'done';
       try {
         went = await oldTimersFirst(deps, patch, { flush, opened, rows }, now);
@@ -478,19 +532,20 @@ export const loadPatch = async (deps: Deps, now: number): Promise<Patch> => {
         );
       }
       if (went === 'closed') {
-        // Somebody closed it while this request was on its way: look again.
+        // Somebody cracked and closed it while this request was on its way:
+        // read it again (the row that cracked it is written by now).
         Object.assign(meta, await store.hGetAll(dayKey));
         continue;
       }
+      fold = foldFlush(opened, rows);
     }
-    const fold = foldFlush(opened, rows);
     if (fold.contradicted) {
       throw new Error(
         `the Log of day ${day} flush ${flush} contradicts itself`
       );
     }
     const view: FlushView = { flush, opened, rows, fold };
-    if (!fold.cracked && !closed) {
+    if (!fold.cracked) {
       try {
         await countOldTimerDeaths(store, patch, view);
       } catch (error) {
@@ -498,11 +553,21 @@ export const loadPatch = async (deps: Deps, now: number): Promise<Patch> => {
           `[patch] the old-timers' deaths were not counted: ${describeError(error)}`
         );
       }
-      return { ...patch, open: view };
+      return { ...patch, open: view, closing: false };
     }
-    // A flush that is being left behind is counted now or never.
-    await countOldTimerDeaths(store, patch, view);
-    await closeFlush(deps, patch, view, now);
+    // Cracked: count the old-timers who died in it (now or never), store its
+    // page, open the next. If the store refuses, the cracked flush is what
+    // this request shows, and the next request carries on from here.
+    try {
+      await countOldTimerDeaths(store, patch, view);
+      await closeFlush(deps, patch, view, now);
+      opened = await ensureOpen(deps, cfg, day, flush + 1, meta, now);
+    } catch (error) {
+      console.error(
+        `[patch] day ${day} flush ${flush} is cracked and not yet closed: ${describeError(error)}`
+      );
+      return { ...patch, open: view, closing: true };
+    }
     flush += 1;
   }
   throw new Error(`day ${day} keeps cracking: gave up at flush ${flush}`);

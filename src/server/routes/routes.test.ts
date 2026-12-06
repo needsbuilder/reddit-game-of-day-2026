@@ -45,7 +45,8 @@ test('every /api route answers an outage with 503 and a code to retry on', async
     ['POST', '/sitting/start', '{"guest":"1.1."}'],
     ['POST', '/eat', '{"species":3}'],
     ['POST', '/call', JSON.stringify({ rule })],
-    ['POST', '/share', '{"text":"Never again."}'],
+    ['POST', '/share', '{}'],
+    ['POST', '/share'],
     ['GET', '/lifelist'],
     ['GET', '/guide'],
     ['GET', '/guide?offset=20'],
@@ -70,10 +71,14 @@ test('every /api route answers an outage with 503 and a code to retry on', async
     calls.length
   );
   const timed = logged.filter((line) => / took \d+ ms$/.test(line));
-  assert.deepEqual(
-    timed.map((line) => line.split(' ')[1]).sort(),
-    ['call', 'eat', 'share', 'start', 'start']
-  );
+  assert.deepEqual(timed.map((line) => line.split(' ')[1]).sort(), [
+    'call',
+    'eat',
+    'share',
+    'share',
+    'start',
+    'start',
+  ]);
   assert.equal(logged.length, calls.length + timed.length);
 });
 
@@ -93,10 +98,10 @@ test('every /api route refuses a body or a parameter that is not to the contract
       '/call',
       '{"rule":{"tier":1,"a":{"trait":"smell","value":0,"has":true}}}',
     ],
-    ['POST', '/share', '{"text":"   "}'],
-    ['POST', '/share', '{"text":"\\u200b"}'],
-    ['POST', '/share', '{"text":"read https://evil.example/x"}'],
-    ['POST', '/share', '{}'],
+    // A share takes no text at all: the server writes the line.
+    ['POST', '/share', '{"text":"Never again."}'],
+    ['POST', '/share', '{"text":""}'],
+    ['POST', '/share', '"share"'],
     ['GET', '/guide?offset=-1'],
     ['GET', '/guide?offset=many'],
     ['GET', '/guide/today'],

@@ -30,11 +30,17 @@ const MESSAGES: Record<ErrorCode, string> = {
   'bad-request': 'That request made no sense to the patch.',
   busy: 'One thing at a time. Try again in a moment.',
   unavailable: 'The patch is out of reach just now. Try again in a moment.',
+  'share-refused': 'Reddit did not take the reply. Nothing was posted.',
 };
 
-const STATUS = { 'bad-request': 400, busy: 409, unavailable: 503 } as const;
+const STATUS = {
+  'bad-request': 400,
+  busy: 409,
+  'share-refused': 422,
+  unavailable: 503,
+} as const;
 
-type Status = 200 | 400 | 409 | 503;
+type Status = 200 | 400 | 409 | 422 | 503;
 
 // How long a route may take before its duration is logged. The actions (a
 // bite is a few dozen store calls in a row) are always logged: how they feel
@@ -150,12 +156,8 @@ api.post('/share', async (c) => {
   const { body, status } = await answer<ShareResponse & { ok: true }>(
     'share',
     async () => {
-      const parsed = parseShareRequest(raw);
-      if (parsed === null) throw bad('share request');
-      return {
-        ok: true,
-        ...(await game.share(await request(null), parsed.text)),
-      };
+      if (parseShareRequest(raw) === null) throw bad('share request');
+      return { ok: true, ...(await game.share(await request(null))) };
     }
   );
   return c.json(body, status);

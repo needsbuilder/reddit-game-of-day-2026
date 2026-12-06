@@ -16,7 +16,7 @@ import {
   theoryRules,
 } from '../engine/index.ts';
 import { PINNED_TEXT } from './daily.ts';
-import { DAY, KEYS } from './keys.ts';
+import { DAY, KEYS, PAGES } from './keys.ts';
 import { parsePageRecord } from './records.ts';
 import {
   MINUTE,
@@ -221,14 +221,22 @@ test('a whole day at the patch', async () => {
   );
   assert.equal(catCall.state.streak?.points, Math.floor(catBank / 2));
 
-  // --- dee is refused twice for free, then calls it right ----------------------
+  // --- dee is refused three times for free, then calls it right --------------
   world.clock.now += MINUTE;
   const dee = player('dee');
   assert.equal(
     (await game.call(reqOf(world, dee), hidden)).call.verdict,
     'no-sitting'
   );
-  await game.start(reqOf(world, dee));
+  state = (await game.start(reqOf(world, dee))).state;
+  // Not before a bite of her own: every call follows a tasting.
+  const unfed = await game.call(reqOf(world, dee), hidden);
+  assert.equal(unfed.call.verdict, 'eat-first');
+  assert.equal(sittingIn(unfed.state).canCall, false);
+  assert.equal(sittingIn(unfed.state).called, false);
+  state = await eatOne(world, 'dee', state, 'safe');
+  assert.equal(sittingIn(state).canCall, true);
+  const deeBank = sittingIn(state).banked;
   // A rule of another form is no theory for today.
   const otherForm = theoryRules(1)[0];
   assert.ok(otherForm !== undefined);
@@ -262,7 +270,7 @@ test('a whole day at the patch', async () => {
   });
   sitting = sittingIn(right.state);
   assert.equal(sitting.callCorrect, true);
-  assert.equal(sitting.points, callPay(standingAtCall));
+  assert.equal(sitting.points, deeBank + callPay(standingAtCall));
   // A correct call is in the Log without its rule, and cracks nothing.
   const called = right.state.flush.log.at(-1);
   assert.ok(called !== undefined && called.kind === 'call');
@@ -296,7 +304,8 @@ test('a whole day at the patch', async () => {
 
   // --- the page is stored, the Field Guide has a line, flush 2 is open ----------
   const meta = store.peekHash(KEYS.day(1));
-  const record = parsePageRecord(meta[DAY.page(1)]);
+  const pages = store.peekHash(KEYS.pages(1));
+  const record = parsePageRecord(pages[PAGES.flush(1)]);
   assert.ok(record !== null);
   assert.ok(sameRule(record.rule, hidden));
   assert.equal(meta[DAY.closed(1)], '1');
@@ -306,8 +315,8 @@ test('a whole day at the patch', async () => {
     { member: '1.1', score: 1001 },
   ]);
   // The kept page names nobody.
-  assert.ok(!(meta[DAY.page(1)] ?? '').includes('t2_'));
-  assert.ok(!(meta[DAY.page(1)] ?? '').includes('dee'));
+  assert.ok(!(pages[PAGES.flush(1)] ?? '').includes('t2_'));
+  assert.ok(!(pages[PAGES.flush(1)] ?? '').includes('dee'));
 
   assert.equal(state.flush.flush, 2);
   assert.equal(state.flush.tier, flushTier('2026-12-09', 1, 2));
@@ -343,7 +352,10 @@ test('a whole day at the patch', async () => {
     'cracked'
   );
   // The stored page did not move.
-  assert.equal(store.peekHash(KEYS.day(1))[DAY.page(1)], meta[DAY.page(1)]);
+  assert.equal(
+    store.peekHash(KEYS.pages(1))[PAGES.flush(1)],
+    pages[PAGES.flush(1)]
+  );
 
   // --- a newcomer sits down at flush 2 --------------------------------------------
   const ned = player('ned');

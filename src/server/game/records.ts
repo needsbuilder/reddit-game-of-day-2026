@@ -60,6 +60,11 @@ export const parseSittingRecord = (
 
 // --- a cracked flush's page -------------------------------------------------------
 
+/** Tastings, foragers fed and deaths: of one flush, or of a day so far. */
+export type Totals = { tastings: number; fed: number; dead: number };
+
+export const NO_TOTALS: Totals = { tastings: 0, fed: 0, dead: 0 };
+
 /**
  * The field-guide page of a cracked flush, as it is kept. It names nobody:
  * the honours hold the deed and the Log seq it happened at, and the foragers'
@@ -76,13 +81,23 @@ export type PageRecord = {
   closedAt: number;
   canary: { seq: number; species: number; eliminated: number } | null;
   calledIt: { seq: number; standing: number } | null;
+  /**
+   * The day's totals up to and including this flush, so that the day's
+   * numbers can be told from the latest page alone.
+   */
+  dayTotals: Totals;
 };
 
-/** The page of a fold that has cracked. Throws on one that has not. */
+/**
+ * The page of a fold that has cracked. `before` is the day's totals before
+ * this flush (the previous page's dayTotals). Throws on a fold that has not
+ * cracked.
+ */
 export const pageRecordOf = (
   flush: number,
   fold: Fold,
-  closedAt: number
+  closedAt: number,
+  before: Totals
 ): PageRecord => {
   const { survivor, crackedAt } = fold;
   if (!fold.cracked || survivor === null || crackedAt === null) {
@@ -109,8 +124,34 @@ export const pageRecordOf = (
       calledIt === null
         ? null
         : { seq: calledIt.seq, standing: calledIt.standing },
+    dayTotals: {
+      tastings: before.tastings + crackedAt.tastings,
+      fed: before.fed + fold.fed,
+      dead: before.dead + crackedAt.dead,
+    },
   };
 };
+
+const parseTotals = (x: unknown): Totals | null => {
+  if (!isRecord(x) || !hasExactlyKeys(x, ['tastings', 'fed', 'dead'])) {
+    return null;
+  }
+  const { tastings, fed, dead } = x;
+  if (!isWhole(tastings) || !isWhole(fed) || !isWhole(dead)) return null;
+  return { tastings, fed, dead };
+};
+
+const PAGE_KEYS = [
+  'flush',
+  'tier',
+  'rule',
+  'tastings',
+  'dead',
+  'fed',
+  'closedAt',
+  'canary',
+  'calledIt',
+] as const;
 
 const parseCanary = (x: unknown): PageRecord['canary'] | undefined => {
   if (x === null) return null;
@@ -137,19 +178,14 @@ export const parsePageRecord = (
   text: string | undefined
 ): PageRecord | null => {
   const x = parseJson(text);
+  // A page written before the day's totals were kept has none: it counts
+  // as the first of its day.
   if (
     !isRecord(x) ||
-    !hasExactlyKeys(x, [
-      'flush',
-      'tier',
-      'rule',
-      'tastings',
-      'dead',
-      'fed',
-      'closedAt',
-      'canary',
-      'calledIt',
-    ])
+    !(
+      hasExactlyKeys(x, PAGE_KEYS) ||
+      hasExactlyKeys(x, [...PAGE_KEYS, 'dayTotals'])
+    )
   ) {
     return null;
   }
@@ -162,6 +198,11 @@ export const parsePageRecord = (
   const canary = parseCanary(x['canary']);
   const calledIt = parseCalledIt(x['calledIt']);
   if (canary === undefined || calledIt === undefined) return null;
+  const dayTotals =
+    x['dayTotals'] === undefined
+      ? { tastings, fed, dead }
+      : parseTotals(x['dayTotals']);
+  if (dayTotals === null) return null;
   return {
     flush,
     tier: rule.tier,
@@ -172,6 +213,7 @@ export const parsePageRecord = (
     closedAt,
     canary,
     calledIt,
+    dayTotals,
   };
 };
 

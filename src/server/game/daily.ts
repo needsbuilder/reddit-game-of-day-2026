@@ -15,17 +15,19 @@
 // A call to Reddit that throws has not necessarily failed. The answer can be
 // lost after Reddit said yes (a timeout; and submitting a post is two calls,
 // of which the second only fetches what the first made). So a claim is never
-// handed back because Reddit threw. It is left to go stale, which takes two
-// minutes, far longer than a request may run; until then every run stands
-// back. The attempt after that first LOOKS on Reddit for what the earlier one
+// handed back because Reddit threw. It is left to go stale, which takes
+// thirty minutes (the lead's call: a duplicate post is harmless, every post
+// being a door to today's patch, but it should be rare); until then every
+// run stands back, the moderators' menu included. The attempt after that
+// first LOOKS on Reddit for what the earlier one
 // may have made (the app's own post with today's title, the app's own
 // comment with the pinned text) and adopts it if it is there. Only if it is
 // not does it submit again. The same look covers the other way to lose a
 // post: Reddit accepted it and the store then refused, through all its
 // retries, to record the id.
 //
-// What is left: Reddit made the post, lost the answer, and two minutes later
-// still does not list it. Then there are two posts for the day. The second is
+// What is left: Reddit made the post, lost the answer, and thirty minutes
+// later still does not list it. Then there are two posts for the day. The second is
 // only a second door to the same patch.
 //
 // Everything after the post is best effort. A comment or a pin that fails is
@@ -56,7 +58,8 @@ export const FALLBACK_TEXT =
   'Open this post in the app or on the current website to play. ' +
   'None of these exist. Do not eat real mushrooms because of a game.';
 
-const CLAIM_STALE_MS = 120_000;
+/** How long an attempt whose outcome is unknown holds its step. */
+export const CLAIM_STALE_MS = 30 * 60_000;
 
 /** "Probably Edible No. 14: Tuesday's patch" */
 export const postTitle = (no: number, date: string): string =>

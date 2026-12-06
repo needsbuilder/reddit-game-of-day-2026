@@ -11,7 +11,7 @@ import { GUIDE_PAGE } from '../../shared/api.ts';
 import { describeRule } from '../../shared/rules.ts';
 import { dateOfDay, parseOpenedFlush } from '../engine/index.ts';
 import { GameError } from './errors.ts';
-import { DAY, KEYS } from './keys.ts';
+import { DAY, KEYS, PAGES } from './keys.ts';
 import { ensureCfg, lastOpened, todayOf } from './patch.ts';
 import type { Deps } from './patch.ts';
 import { pagesOf } from './read.ts';
@@ -71,7 +71,7 @@ export const guideLines = async (
       const flush = Number(match[2]);
       if (day < 1) return null;
       const record = parsePageRecord(
-        await store.hGet(KEYS.day(day), DAY.page(flush))
+        await store.hGet(KEYS.pages(day), PAGES.flush(flush))
       );
       if (record === null) return null;
       return {
@@ -111,13 +111,14 @@ export const dayGuide = async (
   if (!Number.isSafeInteger(day) || day < 1 || day > today) {
     throw new GameError('bad-request', 'no such day');
   }
-  const [meta, names] = await Promise.all([
+  const [meta, stored, names] = await Promise.all([
     store.hGetAll(KEYS.day(day)),
+    store.hGetAll(KEYS.pages(day)),
     store.hGetAll(KEYS.names(day)),
   ]);
   let unsolved: Unsolved | null = null;
   const last = lastOpened(meta);
-  if (day < today && last > 0 && meta[DAY.page(last)] === undefined) {
+  if (day < today && last > 0 && stored[PAGES.flush(last)] === undefined) {
     const opened = parseOpenedFlush(parseJson(meta[DAY.open(last)]));
     if (opened !== null) {
       unsolved = {
@@ -131,7 +132,7 @@ export const dayGuide = async (
   return {
     day,
     date: dateOfDay(cfg.launch, day),
-    pages: pagesOf(day, meta, names),
+    pages: pagesOf(day, stored, names),
     unsolved,
   };
 };

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { ruleKills } from '../../shared/rules.ts';
 import { dealHand } from '../engine/index.ts';
 import { GameError } from './errors.ts';
-import { DAY, KEYS, LOG, SIT } from './keys.ts';
+import { DAY, KEYS, LOG, PAGES, SIT } from './keys.ts';
 import { parseSittingRecord } from './records.ts';
 import {
   HOUR,
@@ -197,7 +197,7 @@ test("two players' bites that both crack close the flush once", async () => {
   const second = await world.game.eat(reqOf(world, bob), bobBite);
   assert.ok(second.eat.verdict === 'ok' && second.eat.cracked);
   assert.equal(second.state.flush.flush, 2);
-  const page = world.store.peekHash(KEYS.day(1))[DAY.page(1)];
+  const page = world.store.peekHash(KEYS.pages(1))[PAGES.flush(1)];
   assert.ok(page !== undefined);
 
   world.clock.now += 1000;
@@ -209,10 +209,11 @@ test("two players' bites that both crack close the flush once", async () => {
   assert.equal(late.state.flush.flush, 2);
 
   const meta = world.store.peekHash(KEYS.day(1));
-  assert.equal(meta[DAY.page(1)], page);
+  const pages = world.store.peekHash(KEYS.pages(1));
+  assert.equal(pages[PAGES.flush(1)], page);
   assert.ok(meta[DAY.open(2)] !== undefined);
   assert.equal(meta[DAY.open(3)], undefined);
-  assert.equal(meta[DAY.page(2)], undefined);
+  assert.equal(pages[PAGES.flush(2)], undefined);
   assert.equal(world.store.peekZset(KEYS.guide).length, 1);
 
   // Both bites stand in the Log, and both players keep what they ate.

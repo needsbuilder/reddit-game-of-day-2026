@@ -1,7 +1,8 @@
 // GET /api/patch, and the last step of every other route: put today's patch
 // in order (patch.ts), read what this viewer needs, and assemble the
-// PatchState. Cheap enough to call every few seconds: nine or ten reads, and
-// no writes once the patch and the viewer are in order.
+// PatchState. Cheap enough to call every few seconds: about a dozen reads,
+// and no writes once the patch and the viewer are in order. Only the latest
+// few of today's pages are read (pages:{d}), however many there are.
 //
 // A read also finishes what an earlier request of the same player left
 // undone: their numbers (player.ts, settlePlayer) and their name for the
@@ -10,18 +11,23 @@
 
 import type {
   BoardRow,
+  FlushState,
   Page,
   PatchState,
   SittingState,
   StreakState,
 } from '../../shared/api.ts';
-import { encodeGuest, parsePostCard } from '../../shared/api.ts';
+import {
+  MAX_PAGES_IN_STATE,
+  encodeGuest,
+  parsePostCard,
+} from '../../shared/api.ts';
 import { OLD_TIMERS } from '../../shared/oldtimers.ts';
-import { dateOfDay, flushTier, sittingOf } from '../engine/index.ts';
+import { dateOfDay, flushTier, foldFlush, sittingOf } from '../engine/index.ts';
 import type { ViewerId } from '../reddit.ts';
 import { describeError } from './errors.ts';
-import { seatGuest } from './guest.ts';
-import { DAY, KEYS, NAMES, SIT } from './keys.ts';
+import { practiceOf, seatGuest } from './guest.ts';
+import { DAY, KEYS, NAMES, PAGES, PLACEHOLDER, SIT } from './keys.ts';
 import { loadPatch } from './patch.ts';
 import type { Deps, Patch } from './patch.ts';
 import {
@@ -34,12 +40,13 @@ import {
 } from './player.ts';
 import type { Seat } from './player.ts';
 import {
+  NO_TOTALS,
   parseFace,
   parseHonourNames,
   parsePageRecord,
   parseUserState,
 } from './records.ts';
-import type { UserState } from './records.ts';
+import type { PageRecord, UserState } from './records.ts';
 import {
   flushState,
   pageOf,
@@ -63,21 +70,47 @@ export type Req = {
 
 const BOARD_SIZE = 10;
 
-/** Today's cracked pages, oldest first, with their honours' names. */
+/** A day's stored pages (pages:{d}, read whole), oldest first, with their honours' names. */
 export const pagesOf = (
   day: number,
-  meta: Record<string, string>,
+  stored: Record<string, string>,
   names: Record<string, string>
 ): Page[] => {
-  const pages: Page[] = [];
-  for (let flush = 1; meta[DAY.open(flush)] !== undefined; flush++) {
-    const record = parsePageRecord(meta[DAY.page(flush)]);
-    if (record === null) continue;
-    pages.push(
-      pageOf(day, record, parseHonourNames(names[NAMES.honours(flush)]))
-    );
+  const records: PageRecord[] = [];
+  for (const text of Object.values(stored)) {
+    const record = parsePageRecord(text);
+    if (record !== null) records.push(record);
   }
-  return pages;
+  return records
+    .sort((a, b) => a.flush - b.flush)
+    .map((record) =>
+      pageOf(day, record, parseHonourNames(names[NAMES.honours(record.flush)]))
+    );
+};
+
+/**
+ * The latest pages of a day, up to and including flush `last`, oldest first:
+ * at most MAX_PAGES_IN_STATE, read one by one so that a day of many cracks
+ * costs a request no more than a day of few.
+ */
+export const latestPages = async (
+  deps: Deps,
+  day: number,
+  last: number
+): Promise<PageRecord[]> => {
+  const flushes: number[] = [];
+  for (let f = last; f >= 1 && f > last - MAX_PAGES_IN_STATE; f--) {
+    flushes.unshift(f);
+  }
+  const texts = await Promise.all(
+    flushes.map((f) => deps.store.hGet(KEYS.pages(day), PAGES.flush(f)))
+  );
+  const records: PageRecord[] = [];
+  for (const text of texts) {
+    const record = parsePageRecord(text);
+    if (record !== null) records.push(record);
+  }
+  return records;
 };
 
 const countOf = (text: string | undefined): number =>
@@ -163,15 +196,18 @@ export const readFull = async (
   const { cfg, day, meta, open } = patch;
   const { viewer } = req;
 
-  const [names, counts] = await Promise.all([
+  // Every flush before the open one is closed and has its page.
+  const [names, counts, records] = await Promise.all([
     store.hGetAll(KEYS.names(day)),
     store.hGetAll(KEYS.oldTimerCounts),
+    latestPages(deps, day, open.flush - 1),
   ]);
 
   let sitting: SittingState | null = null;
   let streak: StreakState | null = null;
   let guest: string | null = null;
   let seat: Seat | null = null;
+  let practice: FlushState | null = null;
   if (viewer !== null) {
     const [found, shareMark, userText] = await Promise.all([
       readSeat(deps, patch, viewer.uid),
@@ -219,12 +255,15 @@ export const readFull = async (
     }
     streak = streakState(user, day);
   } else {
+    // A guest plays the practice flush, with their own bites as its Log.
     const guestSeat = await seatGuest(deps, patch, req.guest);
     if (guestSeat !== null) {
       guest = encodeGuest(guestSeat.token);
+      practice = flushState(guestSeat.view);
       sitting = sittingState({
+        practice: true,
         view: guestSeat.view,
-        closed: guestSeat.closed,
+        closed: false,
         hand: guestSeat.hand,
         sitting: guestSeat.sitting,
         bites: guestSeat.bites,
@@ -232,17 +271,33 @@ export const readFull = async (
         mayCall: false,
         shared: false,
       });
+    } else {
+      const opened = await practiceOf(deps, patch);
+      practice = flushState({
+        flush: 1,
+        opened,
+        rows: [],
+        fold: foldFlush(opened, []),
+      });
     }
   }
 
-  // Read after the sync above, so a player's own new score is on it.
-  const top = await store.zRange(KEYS.board(day), 0, BOARD_SIZE - 1, {
+  // Read after the sync above, so a player's own new score is on it. One
+  // more than is shown, for the placeholder that sits at the bottom.
+  const ranked = await store.zRange(KEYS.board(day), 0, BOARD_SIZE, {
     by: 'rank',
     reverse: true,
   });
+  const top = ranked
+    .filter(({ member }) => member !== PLACEHOLDER)
+    .slice(0, BOARD_SIZE);
 
-  const flush = flushState(open);
-  const pages = pagesOf(day, meta, names);
+  const flush = flushState(open, patch.closing);
+  const pages = records.map((record) =>
+    pageOf(day, record, parseHonourNames(names[NAMES.honours(record.flush)]))
+  );
+  // The day's running totals, as of the latest page.
+  const before = records[records.length - 1]?.dayTotals ?? NO_TOTALS;
   const faceOf = (uid: string) => parseFace(names[NAMES.forager(uid)]);
   const board: BoardRow[] = top.map(({ member, score }) => ({
     uid: member,
@@ -268,8 +323,6 @@ export const readFull = async (
   const date = dateOfDay(cfg.launch, day);
   const card = parsePostCard(req.post);
   const postUrl = meta[DAY.post] === undefined ? undefined : meta[DAY.url];
-  const sum = (pick: (page: Page) => number): number =>
-    pages.reduce((total, page) => total + pick(page), 0);
 
   const state: PatchState = {
     now: req.now,
@@ -288,15 +341,16 @@ export const readFull = async (
       date,
       weekday: weekdayName(date),
       baseTier: flushTier(cfg.launch, day, 1),
-      cracked: pages.length,
-      tastings: flush.tastings + sum((page) => page.tastings),
-      fed: flush.fed + sum((page) => page.fed),
-      dead: flush.dead + sum((page) => page.dead),
+      cracked: open.flush - 1 + (patch.closing ? 1 : 0),
+      tastings: before.tastings + flush.tastings,
+      fed: before.fed + flush.fed,
+      dead: before.dead + flush.dead,
       postUrl: postUrl ?? null,
     },
     post: { day: card?.day ?? null, isToday: card?.day === day },
     flush,
     pages,
+    practice,
     sitting,
     guest,
     streak,

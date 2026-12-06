@@ -68,8 +68,11 @@ export const linesOf = (fold: Fold): LogLine[] => {
 export const lineAt = (fold: Fold, seq: number): LogLine | null =>
   linesOf(fold).find((line) => line.seq === seq) ?? null;
 
-/** The open flush, for everyone. */
-export const flushState = (view: FlushView): FlushState => {
+/**
+ * The open flush, for everyone (or the practice flush, for a guest).
+ * `closing`: it is cracked and the store has not yet let it be closed.
+ */
+export const flushState = (view: FlushView, closing = false): FlushState => {
   const { fold } = view;
   const lines = linesOf(fold);
   const { canary, calledIt } = fold.honours;
@@ -98,6 +101,7 @@ export const flushState = (view: FlushView): FlushState => {
           ? null
           : { who: { ...calledIt.who }, standing: calledIt.standing },
     },
+    closing,
   };
 };
 
@@ -158,6 +162,8 @@ const callOf = (fold: Fold, uid: string): boolean | null => {
 
 /** A sitting as the client sees it, from its parts. */
 export const sittingState = (args: {
+  /** A guest's sitting at the practice flush. */
+  practice: boolean;
   view: FlushView;
   /** The flush has a stored page (it may be closed before this fold says so). */
   closed: boolean;
@@ -171,6 +177,7 @@ export const sittingState = (args: {
   const { view, sitting } = args;
   const flushCracked = args.closed || view.fold.cracked;
   return {
+    practice: args.practice,
     flush: view.flush,
     tier: view.fold.tier,
     hand: [...args.hand],
@@ -185,7 +192,11 @@ export const sittingState = (args: {
     lost: sitting.lost,
     points: dayPoints(sitting),
     flushCracked,
-    canCall: args.mayCall && !sitting.called && !flushCracked,
+    canCall:
+      args.mayCall &&
+      !sitting.called &&
+      !flushCracked &&
+      sitting.eaten.length > 0,
     shared: args.shared,
   };
 };
@@ -199,6 +210,7 @@ export const playerSittingState = (args: {
   shared: boolean;
 }): SittingState =>
   sittingState({
+    practice: false,
     view: args.view,
     closed: args.closed,
     hand: args.hand,

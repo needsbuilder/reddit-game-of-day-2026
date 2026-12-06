@@ -34,8 +34,8 @@
         "endpoint": "/internal/menu/open-today"
       },
       {
-        "label": "Open a patch for testing",
-        "description": "Probably Edible: one more post for today, a second door to the same patch",
+        "label": "Testing only: post another door to today's patch",
+        "description": "Probably Edible (for testing): one more post for today, a second way into the same patch. Moderators only.",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/open-test"

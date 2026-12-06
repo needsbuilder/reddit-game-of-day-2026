@@ -119,8 +119,19 @@ test('records are strict on the way back in', () => {
     closedAt: 1_800_000_000_000,
     canary: { seq: 8, species: 12, eliminated: 4 },
     calledIt: null,
+    dayTotals: { tastings: 15, fed: 11, dead: 4 },
   };
   assert.deepEqual(parsePageRecord(JSON.stringify(page)), page);
+  // A page from before the day's totals were kept counts as its day's first.
+  const { dayTotals: _kept, ...older } = page;
+  assert.deepEqual(parsePageRecord(JSON.stringify(older)), {
+    ...older,
+    dayTotals: { tastings: 9, fed: 7, dead: 3 },
+  });
+  assert.equal(
+    parsePageRecord(JSON.stringify({ ...page, dayTotals: { tastings: 1 } })),
+    null
+  );
   assert.equal(parsePageRecord(JSON.stringify({ ...page, tier: 2 })), null);
   assert.equal(
     parsePageRecord(JSON.stringify({ ...page, who: { uid: 't2_x' } })),

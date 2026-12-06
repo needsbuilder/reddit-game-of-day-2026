@@ -18,7 +18,7 @@ import type { ViewerId } from '../reddit.ts';
 import { watchedStore } from '../store.memory.ts';
 import type { Store } from '../store.ts';
 import { postTitle } from './daily.ts';
-import { DAY, KEYS, SIT } from './keys.ts';
+import { DAY, KEYS, PAGES, SIT } from './keys.ts';
 import { parsePageRecord, parseSittingRecord } from './records.ts';
 import { bitesOf } from './state.ts';
 import {
@@ -139,7 +139,14 @@ const visit = async (world: World, who: ViewerId, rng: Rng): Promise<void> => {
         insist(() => game.eat(reqOf(world, who), species))
       )
     );
-    for (const out of outs) { STATS.eats++; if (out === null) STATS.nulls++; else { if (out.eat.verdict==='ok') STATS.ok++; checkEat(out, species);} }
+    for (const out of outs) {
+      STATS.eats++;
+      if (out === null) STATS.nulls++;
+      else {
+        if (out.eat.verdict === 'ok') STATS.ok++;
+        checkEat(out, species);
+      }
+    }
     if (rng.next() < 0.5) await insist(() => game.patch(reqOf(world, who)));
   }
   if (rng.next() < 0.5) {
@@ -150,11 +157,17 @@ const visit = async (world: World, who: ViewerId, rng: Rng): Promise<void> => {
         : standing[rng.int(standing.length)];
     if (guess !== undefined) {
       const out = await insist(() => game.call(reqOf(world, who), guess));
-      STATS.calls++; if (out !== null) { if (out.call.verdict==='ok') STATS.callOk++; checkCall(out); }
+      STATS.calls++;
+      if (out !== null) {
+        if (out.call.verdict === 'ok') STATS.callOk++;
+        checkCall(out);
+      }
     }
   }
   if (rng.next() < 0.4) {
-    const sh = await insist(() => game.share(reqOf(world, who), 'Never again.')); STATS.shares++; if (sh?.share.verdict==='ok') STATS.shareOk++;
+    const sh = await insist(() => game.share(reqOf(world, who)));
+    STATS.shares++;
+    if (sh?.share.verdict === 'ok') STATS.shareOk++;
   }
 };
 
@@ -241,7 +254,9 @@ const inspect = (world: World, day: number, what: string): void => {
       assert.equal(fold.steps[i]?.voided, false, `${what}: a voided old-timer`);
     }
     const last = meta[DAY.open(flush + 1)] === undefined;
-    const page = parsePageRecord(meta[DAY.page(flush)]);
+    const page = parsePageRecord(
+      store.peekHash(KEYS.pages(day))[PAGES.flush(flush)]
+    );
     assert.equal(page !== null, !last, `${what}: the page of flush ${flush}`);
     assert.equal(fold.cracked, !last, `${what}: flush ${flush} cracked`);
     if (page !== null) {
@@ -269,10 +284,28 @@ const inspect = (world: World, day: number, what: string): void => {
   );
   assert.equal(pinned.length, 1, `${what}: the day's pinned comments`);
   assert.equal(pinned[0]?.sticky, true);
-  const replies = reddit.comments
-    .filter((c) => c.asUser && c.parent === pinned[0]?.id)
-    .map((c) => c.text.split(' ')[0]);
-  assert.equal(new Set(replies).size, replies.length, `${what}: replies`);
+  // The reply names nobody, so count them against the players' share marks:
+  // one mark per player, and never more replies than marks.
+  const replies = reddit.comments.filter(
+    (c) => c.asUser && c.parent === pinned[0]?.id
+  );
+  const marks = Object.keys(store.peekHash(KEYS.sittings(day))).filter(
+    (field) => field.startsWith('sh:')
+  );
+  assert.ok(replies.length <= marks.length, `${what}: replies`);
+  const recorded = Object.entries(store.peekHash(KEYS.sittings(day)))
+    .filter(
+      ([field, value]) =>
+        field.startsWith('sh:') && !value.startsWith('pending:')
+    )
+    .map(([, value]) => value);
+  for (const id of recorded) {
+    assert.equal(
+      replies.filter((c) => c.id === id).length,
+      1,
+      `${what}: reply ${id}`
+    );
+  }
 
   // Nothing that names a player is without its expiry, and no lock is left.
   for (const [key, { ttl }] of Object.entries(store.dump())) {
@@ -285,7 +318,16 @@ const inspect = (world: World, day: number, what: string): void => {
 
 const NAMES = ['ann', 'bob', 'cat', 'dan', 'eve'];
 
-export const STATS = { eats: 0, ok: 0, calls: 0, callOk: 0, shares: 0, shareOk: 0, nulls: 0, pages: 0 };
+export const STATS = {
+  eats: 0,
+  ok: 0,
+  calls: 0,
+  callOk: 0,
+  shares: 0,
+  shareOk: 0,
+  nulls: 0,
+  pages: 0,
+};
 const run = async (seed: number, rate: number, longest: number) => {
   const chaos: Chaos = {
     rng: makeRng(`store ${seed}`),
@@ -357,8 +399,11 @@ test('big sweep', async () => {
   let failed = 0;
   const N = Number(process.env['SEEDS'] ?? '100');
   for (let seed = 100; seed < 100 + N; seed++) failed += await run(seed, 0, 1);
-  for (let seed = 100; seed < 100 + N; seed++) failed += await run(seed, 0.03, 1);
-  for (let seed = 100; seed < 100 + N; seed++) failed += await run(seed, 0.02, 6);
-  for (let seed = 100; seed < 100 + N; seed++) failed += await run(seed, 0.05, 10);
+  for (let seed = 100; seed < 100 + N; seed++)
+    failed += await run(seed, 0.03, 1);
+  for (let seed = 100; seed < 100 + N; seed++)
+    failed += await run(seed, 0.02, 6);
+  for (let seed = 100; seed < 100 + N; seed++)
+    failed += await run(seed, 0.05, 10);
   console.info('STATS', JSON.stringify(STATS), 'failed', failed);
 });

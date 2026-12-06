@@ -20,6 +20,7 @@
 //   - The stored page of a cracked flush names nobody; honours' names expire
 //     with the day (keys.ts).
 //   - A call needs a sitting: the sitting is what says which flush is meant.
+//   - Guests play the day's practice flush (guest.ts), never today's flush.
 
 import type {
   CallOutcome,
@@ -58,10 +59,7 @@ export type Game = {
   /** POST /api/call */
   call(req: Req, rule: Rule): Promise<{ state: PatchState; call: CallOutcome }>;
   /** POST /api/share */
-  share(
-    req: Req,
-    text: string
-  ): Promise<{ state: PatchState; share: ShareOutcome }>;
+  share(req: Req): Promise<{ state: PatchState; share: ShareOutcome }>;
   /** GET /api/lifelist */
   lifelist(req: Req): Promise<{ state: PatchState; lifelist: LifeListRow[] }>;
   /** GET /api/guide */
@@ -87,7 +85,7 @@ export const createGame = (deps: Deps): Game => ({
   start: async (req) => ({ state: await startSitting(deps, req) }),
   eat: (req, species) => eat(deps, req, species),
   call: (req, rule) => call(deps, req, rule),
-  share: (req, text) => share(deps, req, text),
+  share: (req) => share(deps, req),
   // The state is read first: reading it is also what finishes anything an
   // earlier request of this player left undone (the life list included).
   lifelist: async (req) => {

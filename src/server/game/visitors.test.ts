@@ -7,8 +7,17 @@ import { test } from 'node:test';
 import { encodeGuest } from '../../shared/api.ts';
 import type { PatchState } from '../../shared/api.ts';
 import { ruleKills } from '../../shared/rules.ts';
-import { GUEST_UID, dealHand, foldFlush } from '../engine/index.ts';
+import {
+  GUEST_UID,
+  dealHand,
+  foldFlush,
+  openFlush,
+  parseOpenedFlush,
+  practiceSalt,
+} from '../engine/index.ts';
+import type { OpenedFlush } from '../engine/index.ts';
 import { GameError } from './errors.ts';
+import { parseJson } from './records.ts';
 import { DAY, KEYS } from './keys.ts';
 import {
   DAY_MS,
@@ -32,7 +41,16 @@ import type { World } from './testkit.ts';
 
 // --- guests -------------------------------------------------------------------
 
-test('a guest plays the shared hand and leaves no trace', async () => {
+// The day's practice flush as stored, hidden rule and all.
+const practiceIn = (world: World, day = 1): OpenedFlush => {
+  const opened = parseOpenedFlush(
+    parseJson(world.store.peekHash(KEYS.day(day))[DAY.practice])
+  );
+  assert.ok(opened !== null, `day ${day} has no practice flush`);
+  return opened;
+};
+
+test('a guest plays the practice plate, not the patch, and leaves no trace', async () => {
   const world = createWorld(WEDNESDAY + 5 * MINUTE);
   const { game, store } = world;
   await game.ensureToday(world.clock.now);
@@ -42,44 +60,67 @@ test('a guest plays the shared hand and leaves no trace', async () => {
   const annBite = pick(world, annState, 'safe');
   assert.ok(annBite !== null);
   annState = (await game.eat(reqOf(world, ann), annBite)).state;
-  const before = JSON.stringify(store.dump());
 
   let state = (await game.patch(reqOf(world, null))).state;
   assert.deepEqual(state.viewer, { kind: 'guest' });
   assert.equal(state.sitting, null);
   assert.equal(state.guest, null);
   assert.equal(state.streak, null);
+  // Today's real patch is there to read: its Log, its board.
+  assert.deepEqual(state.flush, annState.flush);
+  assert.deepEqual(state.board, annState.board);
+  // And the practice flush beside it: opened by the engine like any flush,
+  // the same day and tier, but keyed by a salt of its own.
+  const practice = practiceIn(world);
+  assert.deepEqual(
+    practice,
+    openFlush(
+      { salt: practiceSalt(SALT), launch: '2026-12-09', day: 1, flush: 1 },
+      WEDNESDAY
+    )
+  );
+  assert.equal(practice.tier, openedOf(world, 1).tier);
+  assert.ok(state.practice !== null);
+  assert.equal(state.practice.seeds.length, practice.seeds.length);
+  assert.deepEqual(state.practice.log, []);
+  assert.equal(state.practice.standing, foldFlush(practice, []).standing.count);
+  // Storing the practice flush is the only write a guest ever causes.
+  const before = JSON.stringify(store.dump());
 
   state = (await game.start(reqOf(world, null))).state;
   assert.equal(state.guest, '1.1.');
   let sitting = sittingIn(state);
-  const opened = openedOf(world, 1);
-  const shared = dealHand(foldFlush(opened, []), {
-    salt: SALT,
+  assert.equal(sitting.practice, true);
+  const shared = dealHand(foldFlush(practice, []), {
+    salt: practiceSalt(SALT),
     day: 1,
     flush: 1,
     uid: GUEST_UID,
   });
-  // The plate of the opening, although the Log has moved on since.
   assert.deepEqual(sitting.hand, shared);
   assert.equal(sitting.canCall, false);
   assert.equal(sitting.bitesLeft, 3);
 
-  // A safe bite: judged, banked, and handed back in the token.
-  const safe = shared.filter((id) => !ruleKills(opened.rule, id));
-  const deadly = shared.filter((id) => ruleKills(opened.rule, id));
+  // A safe bite: judged against the practice rule, banked, handed back in
+  // the token, and shown in the practice flush's Log.
+  const safe = shared.filter((id) => !ruleKills(practice.rule, id));
+  const deadly = shared.filter((id) => ruleKills(practice.rule, id));
   assert.ok(safe.length >= 2 && deadly.length >= 1);
   const first = safe[0] ?? -1;
-  const dots = sitting.dots[sitting.hand.indexOf(first)];
+  const dots = sitting.dots[sitting.hand.indexOf(first)] ?? -1;
   const ate = await game.eat(reqOf(world, null, { guest: state.guest }), first);
-  assert.deepEqual(ate.eat, {
-    verdict: 'ok',
-    species: first,
-    fate: 'lived',
-    pay: dots,
-    eliminated: 0,
-    cracked: false,
-  });
+  assert.ok(ate.eat.verdict === 'ok');
+  assert.deepEqual(
+    { ...ate.eat, eliminated: 0 },
+    {
+      verdict: 'ok',
+      species: first,
+      fate: 'lived',
+      pay: dots,
+      eliminated: 0,
+      cracked: false,
+    }
+  );
   assert.equal(ate.state.guest, `1.1.${first}-${dots}`);
   sitting = sittingIn(ate.state);
   assert.deepEqual(sitting.bites, [
@@ -87,6 +128,14 @@ test('a guest plays the shared hand and leaves no trace', async () => {
   ]);
   assert.equal(sitting.banked, dots);
   assert.equal(sitting.bitesLeft, 2);
+  assert.equal(ate.state.practice?.log.length, 1);
+  assert.equal(ate.state.practice?.log[0]?.who.uid, GUEST_UID);
+  assert.equal(
+    ate.state.practice?.standing,
+    foldFlush(practice, []).standing.count - ate.eat.eliminated
+  );
+  // The real flush did not notice.
+  assert.deepEqual(ate.state.flush, annState.flush);
 
   // The same one again, and one that is not on the plate.
   let guest: string | null = ate.state.guest;
@@ -114,11 +163,12 @@ test('a guest plays the shared hand and leaves no trace', async () => {
 
   // Guests cannot call or share.
   assert.equal(
-    (await game.call(reqOf(world, null, { guest }), opened.rule)).call.verdict,
+    (await game.call(reqOf(world, null, { guest }), practice.rule)).call
+      .verdict,
     'login-required'
   );
   assert.equal(
-    (await game.share(reqOf(world, null, { guest }), 'hello')).share.verdict,
+    (await game.share(reqOf(world, null, { guest }))).share.verdict,
     'login-required'
   );
   assert.equal((await game.lifelist(reqOf(world, null))).lifelist.length, 0);
@@ -136,11 +186,47 @@ test('a guest plays the shared hand and leaves no trace', async () => {
   );
 });
 
+test('a guest learns nothing about the real flush, however often they ask', async () => {
+  const world = createWorld(MONDAY + 5 * MINUTE);
+  const { game } = world;
+  const practice = (await game.patch(reqOf(world, null))).state.practice;
+  assert.ok(practice !== null);
+  const hand = sittingIn((await game.start(reqOf(world, null))).state).hand;
+  const rule = practiceIn(world).rule;
+  // Every fate a guest can be told, by any token, is the practice rule's.
+  for (const species of hand) {
+    const state = (
+      await game.patch(
+        reqOf(world, null, {
+          guest: encodeGuest({
+            day: 1,
+            flush: 1,
+            bites: [{ species, pay: 1 }],
+          }),
+        })
+      )
+    ).state;
+    assert.equal(
+      sittingIn(state).bites[0]?.fate,
+      ruleKills(rule, species) ? 'died' : 'lived'
+    );
+  }
+  // A token for the real flush's number, or any other, is no token at all.
+  for (const flush of [2, 3]) {
+    const state = (
+      await game.patch(
+        reqOf(world, null, { guest: encodeGuest({ day: 1, flush, bites: [] }) })
+      )
+    ).state;
+    assert.equal(state.sitting, null);
+  }
+});
+
 test('a guest token is replayed, not believed', async () => {
   const world = createWorld(WEDNESDAY + 5 * MINUTE);
   const { game } = world;
   const hand = sittingIn((await game.start(reqOf(world, null))).state).hand;
-  const opened = openedOf(world, 1);
+  const opened = practiceIn(world);
   const safe = hand.filter((id) => !ruleKills(opened.rule, id));
   const deadly = hand.filter((id) => ruleKills(opened.rule, id));
   const stranger = [0, 1, 2, 3, 4, 5].find((id) => !hand.includes(id)) ?? 0;
@@ -152,6 +238,9 @@ test('a guest token is replayed, not believed', async () => {
       flush,
       bites: bites.map(([species, pay]) => ({ species, pay })),
     });
+  const dotsOf = (state: PatchState, species: number): number =>
+    sittingIn(state).dots[sittingIn(state).hand.indexOf(species)] ?? -1;
+  const fresh = await seen(token([]));
 
   // A bite that was never on the plate ends the replay there.
   let state = await seen(
@@ -165,7 +254,10 @@ test('a guest token is replayed, not believed', async () => {
     sittingIn(state).bites.map((bite) => bite.species),
     [safe[0]]
   );
-  assert.equal(state.guest, token([[safe[0] ?? 0, 2]]));
+  // The dots in the token are worked out again, not taken.
+  const firstDots = dotsOf(fresh, safe[0] ?? 0);
+  assert.equal(state.guest, token([[safe[0] ?? 0, firstDots]]));
+  assert.equal(sittingIn(state).banked, firstDots);
 
   // Claiming to have survived a deadly one changes nothing: the fate is
   // worked out again, and nothing after a death counts.
@@ -184,11 +276,8 @@ test('a guest token is replayed, not believed', async () => {
     pay: 0,
   });
 
-  // The dots are the client's word, kept within what a bite can pay.
-  state = await seen(token([[safe[0] ?? 0, 0]]));
-  assert.equal(sittingIn(state).banked, 1);
-
-  // Not a token, too many bites, another day, a flush that is not open.
+  // Not a token, too many bites, another day, a flush that is not the
+  // practice flush.
   for (const bad of [
     'nonsense',
     '1.1.1-1_2-1_3-1_4-1',
@@ -208,9 +297,10 @@ test('a guest token is replayed, not believed', async () => {
     .state;
   assert.equal(state.sitting, null);
   assert.equal(state.guest, null);
+  assert.equal(state.practice, null);
 });
 
-test('a guest mid-sitting keeps the old flush when it cracks', async () => {
+test('a guest mid-sitting keeps the practice plate when the real flush cracks', async () => {
   const world = createWorld(MONDAY + 5 * MINUTE);
   const { game } = world;
   let state = (await game.start(reqOf(world, null))).state;
@@ -219,13 +309,13 @@ test('a guest mid-sitting keeps the old flush when it cracks', async () => {
   await grindTo(world, 1, 1);
   state = (await game.patch(reqOf(world, null, { guest }))).state;
   assert.equal(state.flush.flush, 2);
-  assert.equal(sittingIn(state).flush, 1);
-  assert.equal(sittingIn(state).flushCracked, true);
+  assert.equal(sittingIn(state).practice, true);
+  assert.equal(sittingIn(state).flushCracked, false);
   assert.deepEqual(sittingIn(state).hand, hand);
-  // A guest who sits down now gets the new flush's plate.
+  // A guest who sits down now gets the same plate: one practice flush a day.
   const fresh = (await game.start(reqOf(world, null))).state;
-  assert.equal(fresh.guest, '1.2.');
-  assert.notDeepEqual(sittingIn(fresh).hand, hand);
+  assert.equal(fresh.guest, '1.1.');
+  assert.deepEqual(sittingIn(fresh).hand, hand);
 });
 
 // --- any post is a door to today's patch (D1) -------------------------------------
@@ -434,31 +524,40 @@ test('streaks and days since the last death', async () => {
     points: day1 + day3,
   });
 
-  // Day 6: a call alone counts as foraging, and a right one pays.
+  // Day 6: not a call alone (a call needs a bite first), but a bite and a
+  // right call, which pays.
   at(6);
   await game.start(reqOf(world, ann));
+  const early = await game.call(reqOf(world, ann), openedOf(world, 1).rule);
+  assert.equal(early.call.verdict, 'eat-first');
+  assert.equal(early.state.streak?.lastDay, 5);
+  const fed = await forage(world, 'ann', 'safe');
   const called = await game.call(reqOf(world, ann), openedOf(world, 1).rule);
   assert.ok(called.call.verdict === 'ok' && called.call.correct);
+  assert.equal(
+    sittingIn(called.state).points,
+    sittingIn(fed).banked + called.call.pay
+  );
   assert.deepEqual(called.state.streak, {
     streak: 2,
     lastDay: 6,
     daysSinceDeath: 1,
     deaths: 2,
-    points: day1 + day3 + called.call.pay,
+    points: day1 + day3 + sittingIn(called.state).points,
   });
 
   // The life list has every species, each with its last day and fate.
   const life = (await game.lifelist(reqOf(world, ann))).lifelist;
-  assert.equal(life.length, 5);
+  assert.equal(life.length, 6);
   assert.deepEqual(
     life.map((row) => row.day),
-    [5, 3, 3, 2, 1]
+    [6, 5, 3, 3, 2, 1]
   );
   assert.deepEqual(
     life.map((row) => row.fate),
-    ['died', 'lived', 'lived', 'died', 'lived']
+    ['lived', 'died', 'lived', 'lived', 'died', 'lived']
   );
-  assert.equal(life[0]?.date, '2026-12-11');
+  assert.equal(life[1]?.date, '2026-12-11');
 });
 
 // --- what is kept and what goes --------------------------------------------------------
@@ -472,9 +571,9 @@ test('everything that names a player expires within 30 days', async () => {
   // A day with everything in it: bites, a death, calls, a crack, a share.
   await forage(world, 'ann', 'safe');
   await forage(world, 'bob', 'deadly');
-  await game.start(reqOf(world, player('cat')));
+  await forage(world, 'cat', 'safe');
   await game.call(reqOf(world, player('cat')), openedOf(world, 1).rule);
-  await game.share(reqOf(world, player('ann')), 'Never again.');
+  await game.share(reqOf(world, player('ann')));
   await grindTo(world, 1, 1);
   const state = (await game.patch(reqOf(world, player('ann')))).state;
   assert.equal(state.pages.length, 1);
@@ -482,7 +581,8 @@ test('everything that names a player expires within 30 days', async () => {
   assert.equal(state.pages[0]?.honours.canary?.who?.name, 'bob');
   await forage(world, 'dan', 'safe');
 
-  const kept = /^(cfg|guide|otdeaths|day:\d+|otdied:oldtimer:[a-z]+)$/;
+  const kept =
+    /^(cfg|guide|otdeaths|day:\d+|pages:\d+|otdied:oldtimer:[a-z]+)$/;
   const perDay = /^(log:1:[12]|sit:1|names:1|board:1)$/;
   const perUser = /^(user|life):t2_[a-z]+$/;
   const sinceDayBegan = (world.clock.now - WEDNESDAY) / 1000;
