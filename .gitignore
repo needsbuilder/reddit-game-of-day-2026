@@ -10,3 +10,7 @@ proto/**/out/
 proto/ui/**/shots/
 proto/ui/_shared/specimens.js
 proto/ui/_shared/t.*
+
+# demo video working files
+video/music/
+video/out/
