@@ -28,12 +28,12 @@
 // the next. Only a pass that cannot read, or cannot open the day's first
 // flush (there is nothing to show without it), fails.
 //
-// Two races are known and left in, because nothing is lost or doubled by
-// them. An old-timer's row can still land in a flush in the instant between
-// the check that it is open and the write (the window is one store call), and
-// a tasting chosen so as not to crack the flush can crack it when a player's
-// row with an earlier seq lands after the choice was made. The fold copes
-// with both: the flush is cracked a row sooner than its page says.
+// Every Log row, a player's or an old-timer's, is appended by appendRow: the
+// seq is taken and the row published in one watched transaction, judged on
+// the Log exactly as it stands at that moment. So rows are published in seq
+// order (whoever can read row n can read every row before it), an old-timer
+// never lands in a flush whose page is stored, and a tasting chosen so as not
+// to crack the flush cannot crack it after all.
 
 import type { LogEntry, Who } from '../../shared/log.ts';
 import { parseLogEntry } from '../../shared/log.ts';
@@ -51,7 +51,7 @@ import {
 } from '../engine/index.ts';
 import type { Fold, OpenedFlush } from '../engine/index.ts';
 import type { RedditPort } from '../reddit.ts';
-import type { Store } from '../store.ts';
+import type { Store, TxOutcome } from '../store.ts';
 import { describeError } from './errors.ts';
 import {
   DAY,
@@ -192,13 +192,12 @@ const ensureOpen = async (
   return openedOf(meta, day, flush);
 };
 
-/** The rows written to a flush's Log hash so far, in seq order. */
-export const readRows = async (
-  store: Store,
+// The rows of a Log hash as read whole, in seq order.
+const rowsIn = (
+  raw: Record<string, string>,
   day: number,
   flush: number
-): Promise<LogEntry[]> => {
-  const raw = await store.hGetAll(KEYS.log(day, flush));
+): LogEntry[] => {
   const rows: LogEntry[] = [];
   for (const [field, text] of Object.entries(raw)) {
     if (field === LOG.counter) continue;
@@ -214,6 +213,14 @@ export const readRows = async (
   return rows.sort((a, b) => a.seq - b.seq);
 };
 
+/** The rows written to a flush's Log hash so far, in seq order. */
+export const readRows = async (
+  store: Store,
+  day: number,
+  flush: number
+): Promise<LogEntry[]> =>
+  rowsIn(await store.hGetAll(KEYS.log(day, flush)), day, flush);
+
 /** A flush of today that is already open, as it stands. No writes. */
 export const viewFlush = async (
   store: Store,
@@ -226,61 +233,185 @@ export const viewFlush = async (
 };
 
 /**
- * Take the next seq of a flush's Log. The counter lives in the Log hash, so
- * the hash exists from here on and its expiry is set before any row is
- * written: a row can never be left behind without one.
+ * What the plan of one Log row decides, given the Log as it stands: the field
+ * and the row to write, or why there is none.
  */
-export const nextSeq = async (
+export type RowPlan<R> = { field: string; row: LogEntry } | { refused: R };
+
+/**
+ * What appendRow did: the row and the Log with it, or the plan's refusal
+ * and the Log it was refused on.
+ */
+export type Appended<R> =
+  { row: LogEntry; rows: LogEntry[] } | { refused: R; rows: LogEntry[] };
+
+// A Log that keeps changing under a request this many times in a row is a
+// stampede; the request fails and its player tries again.
+const MAX_APPEND_TRIES = 12;
+
+/**
+ * Append one row to a flush's Log. The seq is taken and the row published in
+ * one transaction watched on the Log hash (and on `alsoWatch`): the counter,
+ * the row and the hash's expiry are written together, or nothing is. So no
+ * row is ever reserved under one view of the Log and published after rows
+ * that came later: every reader sees one committed order, and the fold, the
+ * player's outcome, crackedBy, the honours and the stored page all agree.
+ *
+ * `plan` is given the rows as they stand (seq order) and the seq the row
+ * would take, and answers the field and row to write, or a refusal. If
+ * somebody else's row lands between the read and the commit, the commit
+ * fails and the row is planned again on the new Log. A field that is there
+ * already (an old-timer's tasting another request wrote) is not written
+ * again: that row is answered.
+ *
+ * A commit that throws may have landed: the field is read back, and the row
+ * counts as written if it holds exactly this row.
+ */
+export const appendRow = async <R>(
   store: Store,
   cfg: Cfg,
   day: number,
   flush: number,
-  now: number
-): Promise<number> => {
+  now: number,
+  plan: (rows: LogEntry[], seq: number) => Promise<RowPlan<R>> | RowPlan<R>,
+  alsoWatch: readonly string[] = []
+): Promise<Appended<R>> => {
   const key = KEYS.log(day, flush);
-  const n = await store.hIncrBy(key, LOG.counter, 1);
-  await store.expire(key, dayTtlSeconds(cfg.launch, day, now));
-  return MAX_SEEDS + n;
+  for (let attempt = 1; ; attempt++) {
+    // Filled in by the transaction's plan.
+    const seen: {
+      rows: LogEntry[];
+      decided: RowPlan<R> | null;
+      found: string | null;
+      text: string;
+    } = { rows: [], decided: null, found: null, text: '' };
+    let outcome: TxOutcome;
+    try {
+      outcome = await store.atomic([key, ...alsoWatch], async () => {
+        const raw = await store.hGetAll(key);
+        const rows = rowsIn(raw, day, flush);
+        const counted = raw[LOG.counter];
+        const last = rows[rows.length - 1]?.seq ?? MAX_SEEDS;
+        // The counter, and never behind a row that is there.
+        const n = Math.max(
+          counted !== undefined && /^\d{1,9}$/.test(counted)
+            ? Number(counted)
+            : 0,
+          last - MAX_SEEDS
+        );
+        seen.rows = rows;
+        const decided = await plan(rows, MAX_SEEDS + n + 1);
+        seen.decided = decided;
+        if ('refused' in decided) return null;
+        const there = raw[decided.field];
+        if (there !== undefined) {
+          seen.found = there;
+          return null;
+        }
+        seen.text = JSON.stringify(decided.row);
+        return [
+          {
+            op: 'hSet',
+            key,
+            fieldValues: {
+              [LOG.counter]: String(n + 1),
+              [decided.field]: seen.text,
+            },
+          },
+          {
+            op: 'expire',
+            key,
+            seconds: dayTtlSeconds(cfg.launch, day, now),
+          },
+        ];
+      });
+    } catch (error) {
+      const { decided, text } = seen;
+      if (decided === null || 'refused' in decided || text === '') throw error;
+      if ((await store.hGet(key, decided.field)) !== text) throw error;
+      return { row: decided.row, rows: [...seen.rows, decided.row] };
+    }
+    const { decided } = seen;
+    // A commit reported refused may have landed after all (the store's
+    // answer is all there is to go on): if the field holds exactly this
+    // row, it did.
+    if (
+      outcome === 'conflict' &&
+      decided !== null &&
+      'row' in decided &&
+      seen.text !== '' &&
+      (await store.hGet(key, decided.field)) === seen.text
+    ) {
+      return { row: decided.row, rows: [...seen.rows, decided.row] };
+    }
+    if (outcome === 'conflict' || decided === null) {
+      if (attempt >= MAX_APPEND_TRIES) {
+        throw new Error(`the Log of day ${day} flush ${flush} kept changing`);
+      }
+      continue;
+    }
+    if ('refused' in decided) {
+      return { refused: decided.refused, rows: seen.rows };
+    }
+    if (outcome === 'applied') {
+      return { row: decided.row, rows: [...seen.rows, decided.row] };
+    }
+    const theirs = parseLogEntry(parseJson(seen.found ?? undefined));
+    if (theirs === null) {
+      throw new Error(
+        `field ${decided.field} of day ${day} flush ${flush} is unreadable`
+      );
+    }
+    return { row: theirs, rows: seen.rows };
+  }
 };
 
-// One later old-timer tasting. The row goes into the Log hash under a field
-// named for the tasting (ot{k}) with hSetNX, so the write is at once the
-// claim and the commit: two requests cannot both add tasting k, and a
-// request that fails before the write leaves nothing to clean up.
-// null: the flush was closed while this request was on its way to it (its
-// page is stored), and nothing was written.
+// One later old-timer tasting, chosen and judged on the Log as it stands at
+// the commit (appendRow), so that it never cracks the flush. The row goes in
+// under a field named for the tasting (ot{k}): two requests cannot both add
+// tasting k. The page's field is watched with the Log, so the row cannot land
+// in a flush that is being closed.
+// 'closed': the flush was closed while this request was on its way to it
+// (its page is stored), and nothing was written. 'none': no old-timer has a
+// tasting to give.
 const appendOldTimer = async (
   deps: Deps,
   patch: Pick<Patch, 'cfg' | 'day'>,
   view: { flush: number; opened: OpenedFlush; rows: LogEntry[] },
   k: number,
-  tasting: { who: Who; species: number },
   ts: number,
   now: number
-): Promise<LogEntry | null> => {
+): Promise<Appended<'closed' | 'none'>> => {
   const { store } = deps;
-  const key = KEYS.log(patch.day, view.flush);
-  const seq = await nextSeq(store, patch.cfg, patch.day, view.flush, now);
-  const row = judgeTasting({
-    rule: view.opened.rule,
-    before: foldFlush(view.opened, view.rows),
-    seq,
-    who: tasting.who,
-    species: tasting.species,
-    ts,
-  });
-  // Looked at last, as near to the write as it can be.
-  const page = await store.hGet(KEYS.pages(patch.day), PAGES.flush(view.flush));
-  if (page !== undefined) return null;
-  const field = LOG.oldTimer(k);
-  if ((await store.hSetNX(key, field, JSON.stringify(row))) === 1) return row;
-  const theirs = parseLogEntry(parseJson(await store.hGet(key, field)));
-  if (theirs === null) {
-    throw new Error(
-      `old-timer tasting ${k} of flush ${view.flush} is unreadable`
-    );
-  }
-  return theirs;
+  const key = { salt: patch.cfg.salt, day: patch.day, flush: view.flush };
+  const pagesKey = KEYS.pages(patch.day);
+  return appendRow<'closed' | 'none'>(
+    store,
+    patch.cfg,
+    patch.day,
+    view.flush,
+    now,
+    async (rows, seq) => {
+      const page = await store.hGet(pagesKey, PAGES.flush(view.flush));
+      if (page !== undefined) return { refused: 'closed' };
+      const tasting = nextOldTimerTasting(view.opened, key, k, rows, {
+        mayCrack: false,
+      });
+      if (tasting === null) return { refused: 'none' };
+      return {
+        field: LOG.oldTimer(k),
+        row: judgeTasting({
+          rule: view.opened.rule,
+          before: foldFlush(view.opened, rows),
+          seq,
+          who: tasting.who,
+          species: tasting.species,
+          ts,
+        }),
+      };
+    },
+    [pagesKey]
+  );
 };
 
 // Old-timers first. The drip: tastings at times fixed when the flush opened,
@@ -296,26 +427,17 @@ const oldTimersFirst = async (
 ): Promise<'done' | 'closed'> => {
   const key = { salt: patch.cfg.salt, day: patch.day, flush: view.flush };
   const quietly = { mayCrack: false };
+  // The Log as the latest append read it.
+  const take = (rows: LogEntry[]): void => {
+    view.rows.splice(0, view.rows.length, ...rows);
+  };
   for (const due of oldTimerDripDue(view.opened, key, view.rows, now)) {
-    const tasting = nextOldTimerTasting(
-      view.opened,
-      key,
-      due.k,
-      view.rows,
-      quietly
-    );
-    if (tasting === null) break;
-    const row = await appendOldTimer(
-      deps,
-      patch,
-      view,
-      due.k,
-      tasting,
-      due.at,
-      now
-    );
-    if (row === null) return 'closed';
-    view.rows.push(row);
+    const added = await appendOldTimer(deps, patch, view, due.k, due.at, now);
+    take(added.rows);
+    if ('refused' in added) {
+      if (added.refused === 'closed') return 'closed';
+      break;
+    }
   }
 
   const fold = foldFlush(view.opened, view.rows);
@@ -323,11 +445,12 @@ const oldTimersFirst = async (
   // Named for the Log it answers, so requests that see the same stall add
   // the same tasting once.
   const k = 1000 + (fold.entries[fold.entries.length - 1]?.seq ?? 0);
-  const tasting = nextOldTimerTasting(view.opened, key, k, view.rows, quietly);
-  if (tasting === null) return 'done';
-  const row = await appendOldTimer(deps, patch, view, k, tasting, now, now);
-  if (row === null) return 'closed';
-  view.rows.push(row);
+  if (nextOldTimerTasting(view.opened, key, k, view.rows, quietly) === null) {
+    return 'done';
+  }
+  const added = await appendOldTimer(deps, patch, view, k, now, now);
+  take(added.rows);
+  if ('refused' in added) return added.refused === 'closed' ? 'closed' : 'done';
   return 'done';
 };
 

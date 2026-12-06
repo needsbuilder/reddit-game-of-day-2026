@@ -9,13 +9,29 @@
 //   - set with nx leaves an existing key alone (its return value is not
 //     trusted: callers read the key back);
 //   - expire on a key that does not exist does nothing, and writing to a hash
-//     or sorted set keeps the expiry it has.
+//     or sorted set keeps the expiry it has;
+//   - atomic (WATCH, then MULTI ... EXEC) writes all of its writes or none,
+//     and none if a watched key was written by anyone after the watch.
 
 export type ZMember = { member: string; score: number };
 
 export type SetOptions = { nx?: boolean; expiration?: Date };
 
 export type ZRangeOptions = { by: 'rank' | 'score'; reverse?: boolean };
+
+/** One write of an atomic transaction. */
+export type TxWrite =
+  | { op: 'hSet'; key: string; fieldValues: Record<string, string> }
+  | { op: 'hDel'; key: string; fields: string[] }
+  | { op: 'expire'; key: string; seconds: number };
+
+/**
+ * How an atomic transaction ended: its writes were all made ('applied'),
+ * its plan asked for none ('skipped'), or a watched key was written by
+ * somebody else between the watch and the commit, and nothing was written
+ * ('conflict': read again and decide again).
+ */
+export type TxOutcome = 'applied' | 'skipped' | 'conflict';
 
 export type Store = {
   get(key: string): Promise<string | undefined>;
@@ -38,6 +54,19 @@ export type Store = {
     options?: ZRangeOptions
   ): Promise<ZMember[]>;
   zCard(key: string): Promise<number>;
+
+  /**
+   * An optimistic transaction: watch `keys`, run `plan` (which reads what it
+   * needs through this store, after the watch), and make the writes it
+   * answers in one MULTI ... EXEC that lands only if no watched key was
+   * written since the watch. `plan` answers null to write nothing. A throw
+   * (from the plan, or from the commit) leaves the outcome as it was or
+   * unknown: a caller that must know reads back.
+   */
+  atomic(
+    keys: string[],
+    plan: () => Promise<TxWrite[] | null>
+  ): Promise<TxOutcome>;
 };
 
 /** The name of one Store operation. */

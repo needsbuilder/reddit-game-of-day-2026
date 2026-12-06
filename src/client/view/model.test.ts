@@ -69,6 +69,7 @@ const sitting = (over: Partial<SittingState> = {}): SittingState => ({
   practiceRule: null,
   shared: false,
   canShare: false,
+  shareText: null,
   ...over,
 });
 
@@ -281,8 +282,11 @@ test('how the flush closed: by you, mid-sitting, since, or just now', () => {
     });
   assert.equal(closedHow(state()), null);
   assert.equal(closedHow(cracked({ crackedBy: 'you' })), 'self');
-  // Still alive, bites left, no call: cracked while you were chewing.
-  assert.equal(closedHow(cracked({})), 'mid');
+  const bitten = { bites: [{ species: 5, fate: 'lived' as const, pay: 1 }] };
+  // Bitten, still alive, bites left, no call: cracked while you were chewing.
+  assert.equal(closedHow(cracked({ ...bitten, bitesLeft: 2 })), 'mid');
+  // Nothing eaten yet: idle, not chewing, so it was cracked since.
+  assert.equal(closedHow(cracked({ bitesLeft: 3 })), 'since');
   // Over before the crack: not interrupted by it.
   assert.equal(closedHow(cracked({ bitesLeft: 0 })), 'since');
   assert.equal(closedHow(cracked({ dead: true })), 'since');
@@ -441,6 +445,26 @@ test("a guest's account tells the practice rule once it is given", () => {
   assert.equal(account?.practiceRule, 'Deadly if it has no ring.');
   assert.equal(account?.canShare, false);
   assert.equal(accountOf(state())?.practiceRule, null);
+});
+
+test('the share line is printed only where Share is offered', () => {
+  const line = 'Patch No. 7: ate 1 and lived, 3 points. Streak: 1 day.';
+  const offered = accountOf(
+    state({ sitting: sitting({ canShare: true, shareText: line }) })
+  );
+  assert.equal(offered?.shareText, line);
+  // Switched off (or nothing to share): the line is not shown either.
+  const off = accountOf(
+    state({ sitting: sitting({ canShare: false, shareText: line }) })
+  );
+  assert.equal(off?.shareText, null);
+  const guest = accountOf(
+    state({
+      viewer: { kind: 'guest' },
+      sitting: sitting({ practice: true, canShare: true, shareText: line }),
+    })
+  );
+  assert.equal(guest?.shareText, null);
 });
 
 test("a wrong call's row carries what it cost", () => {

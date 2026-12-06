@@ -45,6 +45,7 @@ import {
   tryLock,
 } from './player.ts';
 import type { Seat } from './player.ts';
+import { shareSwitchOn } from './switch.ts';
 import {
   NO_TOTALS,
   asAppCooling,
@@ -235,16 +236,29 @@ export const readFull = async (
           );
         }
       }
+      const share = shareStanding(shareMark, req.now);
+      // Where the reply would go is up and pinned, Reddit is not posting
+      // replies under the app's name just now (share.ts), and the switch is
+      // on for this player: read last, and only if all the rest says yes.
+      const something =
+        sittingOf(seat.view.fold, viewer.uid).eaten.length > 0 ||
+        sittingOf(seat.view.fold, viewer.uid).called;
+      const mayShare =
+        something &&
+        share === 'none' &&
+        meta[DAY.comment] !== undefined &&
+        meta[DAY.pinned] === '1' &&
+        !asAppCooling(cooldown, req.now) &&
+        (await shareSwitchOn(deps, viewer.name));
       sitting = playerSittingState({
         view: seat.view,
         closed: seat.closed,
         hand: seat.record.hand,
         uid: viewer.uid,
-        share: shareStanding(shareMark, req.now),
-        // Where the reply would go, and Reddit is not posting replies under
-        // the app's name just now (share.ts).
-        mayShare:
-          meta[DAY.comment] !== undefined && !asAppCooling(cooldown, req.now),
+        share,
+        mayShare,
+        day,
+        user,
       });
     }
     streak = streakState(user, day);
@@ -266,6 +280,7 @@ export const readFull = async (
         mayCall: false,
         shared: false,
         canShare: false,
+        shareText: null,
       });
     } else {
       const opened = await practiceOf(deps, patch);

@@ -34,6 +34,7 @@ test('advanceUser: a day is counted once however often it is written', () => {
     deathDayBefore: 0,
     sync: 'a',
     caught: 0,
+    foragedAt: 0,
   });
   // The same result again changes nothing.
   assert.deepEqual(advanceUser(user, 3, lived), user);

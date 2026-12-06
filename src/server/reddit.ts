@@ -19,6 +19,16 @@ export type NewPost = {
   fallback: string;
 };
 
+/** A reply under a comment, as the share check reads it. */
+export type Reply = {
+  id: string;
+  /** The name it was posted under, or null when Reddit does not say. */
+  author: string | null;
+  /** Posted under the app account's name. */
+  byApp: boolean;
+  text: string;
+};
+
 export type RedditPort = {
   /**
    * Submit the interactive post as the app account. A throw does not mean
@@ -43,6 +53,17 @@ export type RedditPort = {
   /** Distinguish and pin a comment of the app's. Safe to repeat. */
   sticky(commentId: string): Promise<void>;
   /**
+   * Is this comment pinned (stickied) right now, and not removed? Asked just
+   * before a share reply goes under it: a moderator may have unpinned it.
+   */
+  stillPinned(commentId: string): Promise<boolean>;
+  /**
+   * The direct replies to a comment, newest first (the latest couple of
+   * hundred). For finding out whether a share reply whose answer was lost
+   * was made after all.
+   */
+  repliesTo(commentId: string): Promise<Reply[]>;
+  /**
    * A reply to a comment on the viewer's behalf (runAs USER). Answers the
    * reply's id and the name Reddit says it was posted under, or null when
    * Reddit does not say. Until Reddit has approved the app, or while the
@@ -65,4 +86,9 @@ export type RedditPort = {
   viewer(): Promise<ViewerId | null>;
   /** A user's avatar URL, or null if they have none. May throw. */
   snoovatar(name: string): Promise<string | null>;
+  /**
+   * The app's global settings (devvit.json settings.global, set by the
+   * developer with `devvit settings set`), unparsed. May throw.
+   */
+  appSettings(): Promise<Record<string, unknown>>;
 };

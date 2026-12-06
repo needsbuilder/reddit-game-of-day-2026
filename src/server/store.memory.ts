@@ -8,11 +8,17 @@
 //
 // Every operation resolves on a later microtask, as a network call would, so
 // two requests started together interleave at every store call.
+//
+// atomic works as WATCH and MULTI ... EXEC do: every write to a key counts as
+// a change to it, and a transaction whose watched keys changed between the
+// watch and the commit writes nothing and answers 'conflict'. Its writes are
+// made together, with no other call in between.
 
 import type {
   SetOptions,
   Store,
   StoreOp,
+  TxWrite,
   ZMember,
   ZRangeOptions,
 } from './store.ts';
@@ -63,6 +69,11 @@ const sorted = (scores: ReadonlyMap<string, number>): ZMember[] =>
 /** A fresh, empty store. `clock` gives the time in epoch milliseconds. */
 export const createMemoryStore = (clock: () => number): MemoryStore => {
   const data = new Map<string, Entry>();
+  // How many times each key has been written: what a watch compares.
+  const versions = new Map<string, number>();
+  const touch = (key: string): void => {
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+  };
 
   const live = (key: string): Entry | undefined => {
     const entry = data.get(key);
@@ -99,6 +110,48 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
   // A network hop: the caller gets its answer on a later turn.
   const hop = (): Promise<void> => Promise.resolve();
 
+  // The writes themselves, without the hop: atomic makes several in a row.
+  const expireNow = (key: string, seconds: number): void => {
+    const entry = live(key);
+    if (entry === undefined) return;
+    if (seconds <= 0) data.delete(key);
+    else entry.expireAt = clock() + Math.floor(seconds) * 1000;
+    touch(key);
+  };
+
+  const hSetNow = (key: string, fieldValues: Record<string, string>) => {
+    const entries = Object.entries(fieldValues);
+    if (entries.length === 0) {
+      throw new Error("ERR wrong number of arguments for 'hset' command");
+    }
+    const fields = hashFor(key);
+    let added = 0;
+    for (const [field, value] of entries) {
+      if (!fields.has(field)) added += 1;
+      fields.set(field, value);
+    }
+    touch(key);
+    return added;
+  };
+
+  const hDelNow = (key: string, fieldNames: string[]): number => {
+    const fields = hashOf(key);
+    if (fields === undefined) return 0;
+    let removed = 0;
+    for (const field of fieldNames) {
+      if (fields.delete(field)) removed += 1;
+    }
+    if (fields.size === 0) data.delete(key);
+    if (removed > 0) touch(key);
+    return removed;
+  };
+
+  const writeNow = (write: TxWrite): void => {
+    if (write.op === 'hSet') hSetNow(write.key, write.fieldValues);
+    else if (write.op === 'hDel') hDelNow(write.key, write.fields);
+    else expireNow(write.key, write.seconds);
+  };
+
   return {
     get: async (key) => {
       await hop();
@@ -121,20 +174,20 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
         expireAt = clock() + seconds * 1000;
       }
       data.set(key, { kind: 'string', value, expireAt });
+      touch(key);
       return 'OK';
     },
 
     del: async (...keys) => {
       await hop();
-      for (const key of keys) data.delete(key);
+      for (const key of keys) {
+        if (data.delete(key)) touch(key);
+      }
     },
 
     expire: async (key, seconds) => {
       await hop();
-      const entry = live(key);
-      if (entry === undefined) return;
-      if (seconds <= 0) data.delete(key);
-      else entry.expireAt = clock() + Math.floor(seconds) * 1000;
+      expireNow(key, seconds);
     },
 
     hGet: async (key, field) => {
@@ -149,17 +202,7 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
 
     hSet: async (key, fieldValues) => {
       await hop();
-      const entries = Object.entries(fieldValues);
-      if (entries.length === 0) {
-        throw new Error("ERR wrong number of arguments for 'hset' command");
-      }
-      const fields = hashFor(key);
-      let added = 0;
-      for (const [field, value] of entries) {
-        if (!fields.has(field)) added += 1;
-        fields.set(field, value);
-      }
-      return added;
+      return hSetNow(key, fieldValues);
     },
 
     hSetNX: async (key, field, value) => {
@@ -167,19 +210,13 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
       const fields = hashFor(key);
       if (fields.has(field)) return 0;
       fields.set(field, value);
+      touch(key);
       return 1;
     },
 
     hDel: async (key, fieldNames) => {
       await hop();
-      const fields = hashOf(key);
-      if (fields === undefined) return 0;
-      let removed = 0;
-      for (const field of fieldNames) {
-        if (fields.delete(field)) removed += 1;
-      }
-      if (fields.size === 0) data.delete(key);
-      return removed;
+      return hDelNow(key, fieldNames);
     },
 
     hIncrBy: async (key, field, value) => {
@@ -191,6 +228,7 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
       }
       const next = Number(current) + value;
       fields.set(field, String(next));
+      touch(key);
       return next;
     },
 
@@ -207,6 +245,7 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
         if (!scores.has(member)) added += 1;
         scores.set(member, score);
       }
+      if (members.length > 0) touch(key);
       return added;
     },
 
@@ -230,6 +269,29 @@ export const createMemoryStore = (clock: () => number): MemoryStore => {
     zCard: async (key) => {
       await hop();
       return zsetOf(key)?.size ?? 0;
+    },
+
+    atomic: async (keys, plan) => {
+      await hop();
+      const seen = keys.map((key) => versions.get(key) ?? 0);
+      const writes = await plan();
+      if (writes === null) return 'skipped';
+      await hop();
+      if (keys.some((key, i) => (versions.get(key) ?? 0) !== seen[i])) {
+        return 'conflict';
+      }
+      // As Redis checks a queued command's arguments before EXEC runs any.
+      for (const write of writes) {
+        if (write.op !== 'expire') hashOf(write.key);
+        if (
+          write.op === 'hSet' &&
+          Object.keys(write.fieldValues).length === 0
+        ) {
+          throw new Error("ERR wrong number of arguments for 'hset' command");
+        }
+      }
+      for (const write of writes) writeNow(write);
+      return 'applied';
     },
 
     keys: () => [...data.keys()].filter((key) => live(key)).sort(),
@@ -327,4 +389,24 @@ export const watchedStore = (
     await before('zCard', key, '');
     return inner.zCard(key);
   },
+  // `before` hears of a transaction once its plan has decided what to write,
+  // just ahead of the commit: the key and fields of its first write. A hold
+  // there sits in the window between the watch and the commit; a throw there
+  // fails the transaction with nothing written.
+  atomic: (keys, plan) =>
+    inner.atomic(keys, async () => {
+      const writes = await plan();
+      if (writes === null) return null;
+      const [first] = writes;
+      const detail =
+        first === undefined
+          ? ''
+          : first.op === 'hSet'
+            ? Object.keys(first.fieldValues).join(',')
+            : first.op === 'hDel'
+              ? first.fields.join(',')
+              : '';
+      await before('atomic', first?.key ?? keys[0] ?? '', detail);
+      return writes;
+    }),
 });

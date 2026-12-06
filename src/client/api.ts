@@ -124,17 +124,50 @@ export const getPatch = (): Promise<Answer<object>> =>
 export const startSitting = (): Promise<Answer<object>> =>
   send('/api/sitting/start', null, guestBody());
 
+/**
+ * The sitting a change is asked of: the day and the flush of the sitting the
+ * page shows. The server refuses anything else as 'stale' (a page left open
+ * across midnight, or behind another tab), before it writes or posts.
+ */
+export type Shown = { day: number; flush: number };
+
 /** POST /api/eat */
-export const eat = (species: number): Promise<Answer<{ eat: EatOutcome }>> =>
-  send('/api/eat', 'eat', { species, ...guestBody() });
+export const eat = (
+  species: number,
+  shown: Shown
+): Promise<Answer<{ eat: EatOutcome }>> =>
+  send('/api/eat', 'eat', {
+    species,
+    day: shown.day,
+    flush: shown.flush,
+    ...guestBody(),
+  });
 
 /** POST /api/call */
-export const call = (rule: Rule): Promise<Answer<{ call: CallOutcome }>> =>
-  send('/api/call', 'call', { rule });
+export const call = (
+  rule: Rule,
+  shown: Shown
+): Promise<Answer<{ call: CallOutcome }>> =>
+  send('/api/call', 'call', { rule, day: shown.day, flush: shown.flush });
 
-/** POST /api/share: the server writes the result line itself. */
-export const share = (): Promise<Answer<{ share: ShareOutcome }>> =>
-  send('/api/share', 'share', {});
+/**
+ * POST /api/share: the server writes the result line itself. `day` is the
+ * day of the account the page shows, and `shown` the line it printed above
+ * the button (sitting.shareText): the server posts nothing else, and answers
+ * 'stale' if its line is no longer that one.
+ */
+export const share = (
+  day: number,
+  shown: string
+): Promise<Answer<{ share: ShareOutcome }>> =>
+  send('/api/share', 'share', { day, shown });
+
+/**
+ * POST /api/forget: the viewer's name and face out of every Log line and
+ * Field Guide page still kept. `forgot` is how many entries changed.
+ */
+export const forget = (): Promise<Answer<{ forgot: number }>> =>
+  send('/api/forget', 'forgot', {});
 
 /** GET /api/lifelist */
 export const lifeList = (): Promise<Answer<{ lifelist: LifeListRow[] }>> =>

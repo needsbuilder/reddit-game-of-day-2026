@@ -167,3 +167,47 @@ test('calls started together interleave, and a watcher sees each one first', asy
   assert.deepEqual(seen, ['hSet h a,b', 'hSetNX h c', 'get n', 'zCard z']);
   assert.deepEqual(Object.keys(store.dump()), ['h', 'n']);
 });
+
+test('atomic: writes all or nothing, and nothing if a watched key changed', async () => {
+  const clock = { now: 1_800_000_000_000 };
+  const store = createMemoryStore(() => clock.now);
+  await store.hSet('h', { a: '1' });
+
+  // Applied: both writes, together.
+  const applied = await store.atomic(['h'], async () => {
+    const seen = await store.hGetAll('h');
+    return [
+      {
+        op: 'hSet',
+        key: 'h',
+        fieldValues: { b: String(Number(seen['a']) + 1) },
+      },
+      { op: 'expire', key: 'h', seconds: 60 },
+    ];
+  });
+  assert.equal(applied, 'applied');
+  assert.deepEqual(store.peekHash('h'), { a: '1', b: '2' });
+  assert.equal(store.ttl('h'), 60);
+
+  // Skipped: the plan wanted nothing.
+  assert.equal(await store.atomic(['h'], async () => null), 'skipped');
+
+  // Conflict: somebody wrote the watched key between the watch and the
+  // commit. Nothing of the transaction lands.
+  const conflict = await store.atomic(['h'], async () => {
+    await store.hSet('h', { c: 'theirs' });
+    return [{ op: 'hDel', key: 'h', fields: ['a'] }];
+  });
+  assert.equal(conflict, 'conflict');
+  assert.deepEqual(store.peekHash('h'), { a: '1', b: '2', c: 'theirs' });
+
+  // A write to another key is no conflict; a no-op write is none either.
+  const other = await store.atomic(['h'], async () => {
+    await store.set('elsewhere', 'x');
+    await store.hDel('h', ['missing']);
+    await store.hSetNX('h', 'a', 'again');
+    return [{ op: 'hDel', key: 'h', fields: ['c'] }];
+  });
+  assert.equal(other, 'applied');
+  assert.deepEqual(store.peekHash('h'), { a: '1', b: '2' });
+});

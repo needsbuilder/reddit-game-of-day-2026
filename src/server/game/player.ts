@@ -26,6 +26,7 @@ import {
   PLACEHOLDER,
   SIT,
   USER_TTL_SECONDS,
+  dayStartMs,
   dayTtlSeconds,
 } from './keys.ts';
 import { expiringHash, viewFlush } from './patch.ts';
@@ -249,6 +250,17 @@ export const owesSettling = (args: {
   return digest !== null && user.sync !== digest;
 };
 
+// When a player's record and life list should go: KEEP_DAYS after their
+// last forage, never after a read. A record that does not know when that was
+// (written before foragedAt was kept) counts from now.
+const expiryOf = (user: UserState, now: number): Date =>
+  new Date(
+    Math.max(
+      (user.foragedAt > 0 ? user.foragedAt : now) + USER_TTL_SECONDS * 1000,
+      now + 1000
+    )
+  );
+
 // One command: the whole record and its expiry.
 const writeUser = async (
   deps: Deps,
@@ -257,8 +269,48 @@ const writeUser = async (
   now: number
 ): Promise<void> => {
   await deps.store.set(KEYS.user(uid), JSON.stringify(user), {
-    expiration: new Date(now + USER_TTL_SECONDS * 1000),
+    expiration: expiryOf(user, now),
   });
+};
+
+// The instant of a player's latest Log row in a fold, 0 if none.
+const lastRowAt = (fold: FlushView['fold'], uid: string): number => {
+  let at = 0;
+  for (const entry of fold.entries) {
+    if (entry.who.uid === uid && entry.ts > at) at = entry.ts;
+  }
+  return at;
+};
+
+/**
+ * The player foraged just now without a Log row of it (sat down, shared):
+ * their record and life list live KEEP_DAYS from now. Under the lock (a
+ * share) the record itself says so; without it (sitting down) only the
+ * expiries are renewed, and the sitting record's time is what the next
+ * catch-up counts from.
+ */
+export const renewForager = async (
+  deps: Deps,
+  uid: string,
+  now: number,
+  locked: boolean
+): Promise<void> => {
+  const { store } = deps;
+  if (locked) {
+    const text = await store.get(KEYS.user(uid));
+    if (text !== undefined) {
+      const user = parseUserState(text);
+      await writeUser(
+        deps,
+        uid,
+        { ...user, foragedAt: Math.max(user.foragedAt, now) },
+        now
+      );
+    }
+  } else {
+    await store.expire(KEYS.user(uid), USER_TTL_SECONDS);
+  }
+  await store.expire(KEYS.life(uid), USER_TTL_SECONDS);
 };
 
 // Bring the board, the life list and the player's running numbers up to what
@@ -282,6 +334,9 @@ const syncPlayer = async (
   if (user.day > day) return user;
 
   const points = dayPoints(sitting);
+  // What this day's sitting adds is a forage at the time of its latest row.
+  const foragedAt = Math.max(user.foragedAt, lastRowAt(view.fold, uid));
+  const foraged: UserState = { ...user, foragedAt };
   const boardKey = KEYS.board(day);
   // Created and expired before the uid goes in (keys.ts).
   await store.zAdd(boardKey, { member: PLACEHOLDER, score: -1 });
@@ -296,11 +351,15 @@ const syncPlayer = async (
       life[String(bite.species)] = lifeValue({ day, fate: bite.fate });
     }
     await store.set(lifeKey, JSON.stringify(life), {
-      expiration: new Date(now + USER_TTL_SECONDS * 1000),
+      expiration: expiryOf(foraged, now),
     });
   }
 
-  const next = advanceUser(user, day, { points, died: sitting.dead, sync });
+  const next = advanceUser(foraged, day, {
+    points,
+    died: sitting.dead,
+    sync,
+  });
   await writeUser(deps, uid, next, now);
   return next;
 };
@@ -347,13 +406,20 @@ export const settlePlayer = async (
     }
     // Checked: the past is not read again today. A visitor with no record
     // gets none for looking; the mark is then written with today's numbers,
-    // if they forage.
-    user = { ...user, caught: today };
-    if (user.day > 0) {
-      await writeUser(deps, uid, user, now);
-      // The life list lives as long as the numbers do.
-      await store.expire(KEYS.life(uid), USER_TTL_SECONDS);
-    }
+    // if they forage. Looking is not foraging: the record keeps the expiry
+    // its last forage gave it (today's sitting down counts as one), and the
+    // life list is not touched.
+    user = {
+      ...user,
+      caught: today,
+      foragedAt: Math.max(
+        user.foragedAt,
+        seat?.record.at ?? 0,
+        // A record from before foragedAt was kept: the end of its last day.
+        user.day > 0 ? dayStartMs(cfg.launch, user.day + 1) - 1 : 0
+      ),
+    };
+    if (user.day > 0) await writeUser(deps, uid, user, now);
   }
 
   if (seat !== null) {

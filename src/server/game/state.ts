@@ -221,6 +221,8 @@ export const sittingState = (args: {
   mayCall: boolean;
   shared: boolean;
   canShare: boolean;
+  /** The line Share would post (resultLine), or null. */
+  shareText: string | null;
 }): SittingState => {
   const { view, sitting } = args;
   const flushCracked = args.closed || view.fold.cracked;
@@ -257,14 +259,66 @@ export const sittingState = (args: {
         : null,
     shared: args.shared,
     canShare: !args.practice && args.canShare,
+    shareText: args.practice ? null : args.shareText,
   };
+};
+
+/**
+ * The share reply: one fixed line built from the Log and nothing the player
+ * typed. It gives nothing away (no species, no rule) and holds only letters,
+ * digits, spaces and ". , :", so no character in it means anything to
+ * Markdown. It names nobody. Draft copy.
+ *   "Patch No. 14: ate 3 and lived, called it, 20 points. Streak: 4 days."
+ */
+export const resultLine = (args: {
+  no: number;
+  bites: number;
+  dead: boolean;
+  points: number;
+  callCorrect: boolean | null;
+  streak: number;
+}): string => {
+  const whole = (n: number): number =>
+    Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const bites = whole(args.bites);
+  const ate =
+    bites === 0
+      ? 'ate nothing'
+      : `ate ${bites} and ${args.dead ? 'died' : 'lived'}`;
+  const called =
+    args.callCorrect === null
+      ? ''
+      : args.callCorrect
+        ? ', called it'
+        : ', called it wrong';
+  const points = whole(args.points);
+  const streak = whole(args.streak);
+  return (
+    `Patch No. ${whole(args.no)}: ${ate}${called}, ` +
+    `${points === 1 ? '1 point' : `${points} points`}. ` +
+    `Streak: ${streak === 1 ? '1 day' : `${streak} days`}.`
+  );
+};
+
+/**
+ * The streak as it stands once today counts: the player has foraged today
+ * (they have something to share), whether or not their record says so yet.
+ */
+export const streakWithToday = (
+  user: { day: number; streak: number },
+  today: number
+): number => {
+  if (user.day === today) return Math.max(1, user.streak);
+  if (user.day === today - 1) return user.streak + 1;
+  return 1;
 };
 
 /**
  * A logged-in player's sitting, read off the fold of its flush. `share` is
  * where their share stands: 'none' (not tried), 'in-flight', or 'shared'.
  * `mayShare`: the rest of what offering the button takes (today's pinned
- * comment is up and no as-app cooldown stands).
+ * comment is up and pinned, no as-app cooldown stands, and the share switch
+ * is on for this player).
  */
 export const playerSittingState = (args: {
   view: FlushView;
@@ -273,9 +327,14 @@ export const playerSittingState = (args: {
   uid: string;
   share: 'none' | 'in-flight' | 'shared';
   mayShare: boolean;
+  /** Today's number and the player's record: what the share line says. */
+  day: number;
+  user: { day: number; streak: number };
 }): SittingState => {
   const sitting = sittingOf(args.view.fold, args.uid);
   const something = sitting.eaten.length > 0 || sitting.called;
+  const bites = bitesOf(args.view.fold, args.uid);
+  const call = callOf(args.view.fold, args.uid);
   return sittingState({
     practice: false,
     view: args.view,
@@ -283,11 +342,21 @@ export const playerSittingState = (args: {
     hand: args.hand,
     uid: args.uid,
     sitting,
-    bites: bitesOf(args.view.fold, args.uid),
-    call: callOf(args.view.fold, args.uid),
+    bites,
+    call,
     mayCall: true,
     shared: args.share === 'shared',
     canShare: something && args.share === 'none' && args.mayShare,
+    shareText: something
+      ? resultLine({
+          no: args.day,
+          bites: bites.length,
+          dead: sitting.dead,
+          points: dayPoints(sitting),
+          callCorrect: call?.correct ?? null,
+          streak: streakWithToday(args.user, args.day),
+        })
+      : null,
   });
 };
 

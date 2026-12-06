@@ -1,21 +1,32 @@
 // What a visitor can do at the patch: sit down, eat, call it. (Sharing is in
 // share.ts.)
 //
-// Each action runs the pass (patch.ts), checks the move against the fold,
-// writes at most one Log row, and answers with the complete state read
-// afresh. The row is the commit point: until it is written nothing has
-// happened, and once it is written everything else (score, board, streak,
-// life list, the crack and the next flush) follows from the Log on the next
-// read by anybody.
+// Each action runs the pass (patch.ts), checks that the request names the
+// day and the flush of the sitting it was made from (or answers 'stale' and
+// does nothing), checks the move against the fold, writes at most one Log
+// row, and answers with the complete state read afresh. The row is the
+// commit point: until it is written nothing has happened, and once it is
+// written everything else (score, board, streak, life list, the crack and
+// the next flush) follows from the Log on the next read by anybody. The
+// move is checked and judged on the Log exactly as it stands when the row is
+// committed (patch.ts, appendRow), so a row of somebody else's that lands
+// first is taken into account, never overtaken.
 //
 // An eat and a call each run under the player's lock from start to finish,
 // the last read included. What the action answers (its outcome) is
 // read off the very fold the state beside it was built from: the player's
-// own row is looked up in it by seq. So the two always agree, even when a row
-// of somebody else's with an earlier seq landed in between and changed what
-// the player's row was worth, or voided it.
+// own row is looked up in it by seq. So the two always agree. (Rows are
+// published in seq order, so no row of somebody else's can land before the
+// player's after it was written; the fold would cope if one did.)
 
-import type { CallOutcome, EatOutcome, PatchState } from '../../shared/api.ts';
+import type {
+  CallOutcome,
+  CallRequest,
+  EatOutcome,
+  EatRequest,
+  PatchState,
+  ShareRequest,
+} from '../../shared/api.ts';
 import { encodeGuest } from '../../shared/api.ts';
 import type { LogEntry } from '../../shared/log.ts';
 import type { Rule } from '../../shared/rules.ts';
@@ -24,23 +35,43 @@ import {
   checkCall,
   checkTasting,
   dealHand,
+  foldFlush,
   judgeCall,
   judgeTasting,
   sittingOf,
 } from '../engine/index.ts';
 import type { CallCheck, Fold } from '../engine/index.ts';
 import type { ViewerId } from '../reddit.ts';
-import { newGuestSitting, replayGuest, seatGuest } from './guest.ts';
-import { KEYS, LOG, SIT } from './keys.ts';
-import { loadPatch, nextSeq } from './patch.ts';
-import type { Deps, FlushView, Patch } from './patch.ts';
-import { readSeat, saveFace, touchDay, withLock } from './player.ts';
+import {
+  PRACTICE_FLUSH,
+  newGuestSitting,
+  replayGuest,
+  seatGuest,
+} from './guest.ts';
+import { FORAGER, KEYS, LOG, NAMES, SIT } from './keys.ts';
+import { appendRow, loadPatch } from './patch.ts';
+import type { Deps, Patch, RowPlan } from './patch.ts';
+import {
+  readSeat,
+  renewForager,
+  saveFace,
+  touchDay,
+  withLock,
+} from './player.ts';
 import type { Seat } from './player.ts';
-import { parseSittingRecord } from './records.ts';
+import { parseFace, parseSittingRecord } from './records.ts';
 import type { SittingRecord } from './records.ts';
 import { readFull, readState } from './read.ts';
 import type { Req } from './read.ts';
 import { lineAt } from './state.ts';
+import { describeError } from './errors.ts';
+
+/** An eat as the request names it: the mushroom and the sitting it is for. */
+export type EatMove = Pick<EatRequest, 'species' | 'day' | 'flush'>;
+/** A call as the request names it. */
+export type CallMove = CallRequest;
+/** A share as the request names it. */
+export type ShareMove = ShareRequest;
 
 // --- sitting down -----------------------------------------------------------------
 
@@ -94,6 +125,14 @@ export const startSitting = async (
     // if the request did not bring one. Only here, once: if this is lost,
     // the next read saves the name without it (read.ts).
     await saveFace(deps, patch, viewer, req.now, true);
+    // Sitting down is foraging: what the player keeps lives 30 days from now.
+    try {
+      await renewForager(deps, viewer.uid, req.now, false);
+    } catch (error) {
+      console.error(
+        `[play] a forager's expiries were not renewed: ${describeError(error)}`
+      );
+    }
   }
   await touchDay(deps, patch, req.now);
   return readState(deps, req);
@@ -105,22 +144,44 @@ export const startSitting = async (
 // the row it wrote, or why it wrote none.
 type Tried<Refusal> = { seq: number } | { refused: Refusal };
 
-// Write one player's row to their flush's Log. Answers its seq.
-const commit = async (
+// The name a player's rows of today are signed with: theirs, or FORAGER once
+// they have taken their name out of the Log (forget.ts).
+const signedAs = async (
+  deps: Deps,
+  patch: Pick<Patch, 'day'>,
+  viewer: ViewerId
+): Promise<string> => {
+  const face = parseFace(
+    await deps.store.hGet(KEYS.names(patch.day), NAMES.forager(viewer.uid))
+  );
+  return face !== null && face.name === FORAGER && face.avatar === null
+    ? FORAGER
+    : viewer.name;
+};
+
+// Write one player's row to their flush's Log, planned on the Log as it
+// stands at the commit. Answers its seq, or the plan's refusal.
+const commit = async <R>(
   deps: Deps,
   patch: Patch,
-  view: FlushView,
+  seat: Seat,
   now: number,
-  judge: (seq: number) => LogEntry
-): Promise<number> => {
+  plan: (rows: LogEntry[], seq: number) => RowPlan<R>
+): Promise<Tried<R>> => {
   // The day's hashes that name this player get their expiry before the row
   // that names them is written.
   await touchDay(deps, patch, now);
-  const seq = await nextSeq(deps.store, patch.cfg, patch.day, view.flush, now);
-  await deps.store.hSet(KEYS.log(patch.day, view.flush), {
-    [LOG.row(seq)]: JSON.stringify(judge(seq)),
-  });
-  return seq;
+  const added = await appendRow(
+    deps.store,
+    patch.cfg,
+    patch.day,
+    seat.view.flush,
+    now,
+    plan
+  );
+  return 'refused' in added
+    ? { refused: added.refused }
+    : { seq: added.row.seq };
 };
 
 // A row and what it did, in a fold. null if it is not there or was voided.
@@ -137,9 +198,14 @@ const standingRow = (fold: Fold, seq: number) => {
 const eatAsGuest = async (
   deps: Deps,
   req: Req,
-  species: number
+  move: EatMove
 ): Promise<{ state: PatchState; eat: EatOutcome }> => {
+  const { species } = move;
   const patch = await loadPatch(deps, req.now);
+  // A guest's practice plate is the day's, and always flush 1.
+  if (move.day !== patch.day || move.flush !== PRACTICE_FLUSH) {
+    return { state: await readState(deps, req), eat: { verdict: 'stale' } };
+  }
   const seat = await seatGuest(deps, patch, req.guest);
   if (seat === null) {
     return {
@@ -189,29 +255,44 @@ const tryEat = async (
   deps: Deps,
   req: Req,
   viewer: ViewerId,
-  species: number
+  move: EatMove
 ): Promise<Tried<EatOutcome>> => {
+  const { species } = move;
   const patch = await loadPatch(deps, req.now);
+  if (move.day !== patch.day) return { refused: { verdict: 'stale' } };
   const seat = await readSeat(deps, patch, viewer.uid);
   if (seat === null) return { refused: { verdict: 'no-sitting' } };
+  if (seat.record.flush !== move.flush) {
+    return { refused: { verdict: 'stale' } };
+  }
   const { view, record } = seat;
-  const check = checkTasting(
+  const first = checkTasting(
     sittingOf(view.fold, viewer.uid),
     record.hand,
     species
   );
-  if (check !== 'ok') return { refused: { verdict: check } };
-  const seq = await commit(deps, patch, view, req.now, (at) =>
-    judgeTasting({
-      rule: view.opened.rule,
-      before: view.fold,
-      seq: at,
-      who: { uid: viewer.uid, name: viewer.name },
-      species,
-      ts: req.now,
-    })
-  );
-  return { seq };
+  if (first !== 'ok') return { refused: { verdict: first } };
+  const name = await signedAs(deps, patch, viewer);
+  return commit<EatOutcome>(deps, patch, seat, req.now, (rows, seq) => {
+    const fold = foldFlush(view.opened, rows);
+    const check = checkTasting(
+      sittingOf(fold, viewer.uid),
+      record.hand,
+      species
+    );
+    if (check !== 'ok') return { refused: { verdict: check } };
+    return {
+      field: LOG.row(seq),
+      row: judgeTasting({
+        rule: view.opened.rule,
+        before: fold,
+        seq,
+        who: { uid: viewer.uid, name },
+        species,
+        ts: req.now,
+      }),
+    };
+  });
 };
 
 // What the bite did, read off the fold the state was built from.
@@ -243,18 +324,18 @@ const eatOutcome = (
 export const eat = async (
   deps: Deps,
   req: Req,
-  species: number
+  move: EatMove
 ): Promise<{ state: PatchState; eat: EatOutcome }> => {
   const { viewer } = req;
-  if (viewer === null) return eatAsGuest(deps, req, species);
+  if (viewer === null) return eatAsGuest(deps, req, move);
   return withLock(deps, viewer.uid, req.now, async () => {
-    const tried = await tryEat(deps, req, viewer, species);
+    const tried = await tryEat(deps, req, viewer, move);
     const { state, seat } = await readFull(deps, req, true);
     return {
       state,
       eat:
         'seq' in tried
-          ? eatOutcome(seat, viewer.uid, tried.seq, species)
+          ? eatOutcome(seat, viewer.uid, tried.seq, move.species)
           : tried.refused,
     };
   });
@@ -280,34 +361,40 @@ const tryCall = async (
   deps: Deps,
   req: Req,
   viewer: ViewerId,
-  guess: Rule
+  move: CallMove
 ): Promise<Tried<CallOutcome>> => {
+  const guess = move.rule;
   const patch = await loadPatch(deps, req.now);
+  if (move.day !== patch.day) return { refused: { verdict: 'stale' } };
   const seat = await readSeat(deps, patch, viewer.uid);
   if (seat === null) return { refused: { verdict: 'no-sitting' } };
+  if (seat.record.flush !== move.flush) {
+    return { refused: { verdict: 'stale' } };
+  }
   const { view } = seat;
   // A sitting cannot move to the new flush, and a closed one has published
   // its rule: there is nothing left to call. (One that is cracked and not
   // yet closed says so in its fold, and checkCall refuses it.)
   if (seat.closed) return { refused: { verdict: 'cracked' } };
-  const check = checkCall(view.fold, sittingOf(view.fold, viewer.uid), guess);
-  if (check.verdict !== 'ok') return { refused: refusal(view.fold, check) };
-  const seq = await commit(
-    deps,
-    patch,
-    view,
-    req.now,
-    (at) =>
-      judgeCall({
+  const first = checkCall(view.fold, sittingOf(view.fold, viewer.uid), guess);
+  if (first.verdict !== 'ok') return { refused: refusal(view.fold, first) };
+  const name = await signedAs(deps, patch, viewer);
+  return commit<CallOutcome>(deps, patch, seat, req.now, (rows, seq) => {
+    const fold = foldFlush(view.opened, rows);
+    const check = checkCall(fold, sittingOf(fold, viewer.uid), guess);
+    if (check.verdict !== 'ok') return { refused: refusal(fold, check) };
+    return {
+      field: LOG.row(seq),
+      row: judgeCall({
         rule: view.opened.rule,
-        before: view.fold,
-        seq: at,
-        who: { uid: viewer.uid, name: viewer.name },
+        before: fold,
+        seq,
+        who: { uid: viewer.uid, name },
         guess,
         ts: req.now,
-      }).entry
-  );
-  return { seq };
+      }).entry,
+    };
+  });
 };
 
 // What the call did, read off the fold the state was built from.
@@ -342,7 +429,7 @@ const callOutcome = (
 export const call = async (
   deps: Deps,
   req: Req,
-  guess: Rule
+  move: CallMove
 ): Promise<{ state: PatchState; call: CallOutcome }> => {
   const { viewer } = req;
   if (viewer === null) {
@@ -352,13 +439,13 @@ export const call = async (
     };
   }
   return withLock(deps, viewer.uid, req.now, async () => {
-    const tried = await tryCall(deps, req, viewer, guess);
+    const tried = await tryCall(deps, req, viewer, move);
     const { state, seat } = await readFull(deps, req, true);
     return {
       state,
       call:
         'seq' in tried
-          ? callOutcome(seat, viewer.uid, tried.seq, guess)
+          ? callOutcome(seat, viewer.uid, tried.seq, move.rule)
           : tried.refused,
     };
   });

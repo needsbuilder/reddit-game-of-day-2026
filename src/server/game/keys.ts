@@ -31,6 +31,14 @@
 //                                            claims on those two steps: the
 //                                            time the n-th attempt began, or
 //                                            'failed' (daily.ts).
+//                               nopost, nocomment
+//                                            a moderator or an admin removed
+//                                            the day's post (or its pinned
+//                                            comment): nothing makes it again
+//                                            by itself. The moderators' menu
+//                                            ("Open today's patch") clears
+//                                            both and makes it on purpose
+//                                            (deletions.ts, daily.ts).
 //   pages:{d}          hash     {f}          the field-guide page of a
 //                                            cracked flush (rule, tallies,
 //                                            honours without names, the
@@ -47,15 +55,30 @@
 //   otdied:{uid}       zset     one per old-timer: member '{d}.{f}', score d,
 //                               for every flush they died in. zAdd is safe to
 //                               repeat and zCard is the count.
-//   strays             hash     comment id -> failed tries: share replies
-//                               Reddit posted under the app's name, that
-//                               could not be deleted on the spot. The tick
-//                               deletes them (share.ts). App comments only,
-//                               so nobody is named; the field goes once the
-//                               comment is gone or given up on.
+//   strays             hash     comment id -> { since, tries, next, told }
+//                               as JSON: share replies Reddit posted under
+//                               the app's name that could not be deleted on
+//                               the spot. The tick tries again, further apart
+//                               each time, and never gives up; one that has
+//                               been up a day is logged loudly once a day
+//                               (share.ts). App comments only, so nobody is
+//                               named; the field goes once the comment is
+//                               gone.
+//
+// EXPIRES 2 DAYS AFTER ITS LAST WRITE (it names players)
+//   unsure             hash     '{d}:{uid}' -> { thread, text, name, at } as
+//                               JSON: a share reply whose answer Reddit lost
+//                               and whose fate could not be read at once. The
+//                               tick reads the thread again and settles it:
+//                               the player's reply is recorded, one under the
+//                               app's name is deleted, none gives the share
+//                               back (share.ts). Created with a placeholder
+//                               and expired before a player goes in.
 //
 // EXPIRE 30 DAYS AFTER THEIR DAY BEGINS (they hold user ids and names)
-//   log:{d}:{f}        hash     n          the seq counter (hIncrBy)
+//   log:{d}:{f}        hash     n          the seq counter, written with
+//                                          each row in one transaction
+//                                          (patch.ts, appendRow)
 //                               {seq}      a player's Log row, as JSON
 //                               ot{k}      an old-timer's later tasting
 //                                          (hSetNX: k names the tasting)
@@ -66,13 +89,17 @@
 //                                          posted, or 'gone' once the reply
 //                                          was deleted (the share stays
 //                                          spent)
-//   names:{d}          hash     u:{uid}    { name, avatar } of a forager
+//   names:{d}          hash     u:{uid}    { name, avatar } of a forager;
+//                                          { name: FORAGER, avatar: null }
+//                                          once they took their name out
+//                                          (forget.ts): their rows of the
+//                                          day are written unsigned too
 //                               h:{f}      who won a cracked flush's honours
 //   board:{d}          zset     member uid, score the day's points (and
 //                               PLACEHOLDER at -1, never shown)
 //   Each of these gets its expiry BEFORE anything that names a player is
-//   written to it, so no failure can leave a name without one: the Log hash
-//   is created by its seq counter, then expired, then given rows; sit:,
+//   written to it, so no failure can leave a name without one: each Log row
+//   is written together with the hash's expiry in one transaction; sit:,
 //   names: and board: are created by a placeholder (field or member
 //   PLACEHOLDER, naming nobody), then expired, then written (player.ts,
 //   expiringDayKey). The expiry is applied again on later writes, and the
@@ -85,7 +112,10 @@
 //   life:{uid}         string   the life list, as JSON: species id ->
 //                               '{d}:{fate}'
 //   Both are plain strings written whole with their expiry in the same
-//   command, so neither can ever be half written or left without one.
+//   command, so neither can ever be half written or left without one. The
+//   expiry is counted from the last forage (UserState.foragedAt: sitting
+//   down, a bite, a call, a share), never from a read: a record rewritten by
+//   a read (the daily catch-up) keeps the expiry its last forage gave it.
 //
 // EXPIRES IN SECONDS
 //   lock:{uid}         string   held around one player's eat, call or share,
@@ -110,6 +140,7 @@ export const KEYS = {
   guide: 'guide',
   oldTimerCounts: 'otdeaths',
   strays: 'strays',
+  unsure: 'unsure',
   asApp: 'asapp',
   day: (day: number): string => `day:${day}`,
   pages: (day: number): string => `pages:${day}`,
@@ -135,6 +166,8 @@ export const DAY = {
   url: 'url',
   comment: 'comment',
   pinned: 'pinned',
+  postHeld: 'nopost',
+  commentHeld: 'nocomment',
 } as const;
 
 /** Fields of pages:{d}. */
@@ -177,6 +210,12 @@ const DAY_MS = 86_400_000;
  * given). Six hours.
  */
 export const AS_APP_COOLDOWN_MS = 6 * 3_600_000;
+
+/** The name of a forager who took theirs out of the Log (forget.ts). */
+export const FORAGER = 'a forager';
+
+/** Seconds the `unsure` hash lives after its last write. */
+export const UNSURE_TTL_SECONDS = 2 * 86_400;
 
 /** How long anything that names a user is kept. */
 export const KEEP_DAYS = 30;

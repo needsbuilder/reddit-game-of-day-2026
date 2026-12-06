@@ -10,6 +10,7 @@ import type {
   DayGuideResponse,
   EatResponse,
   ErrorCode,
+  ForgetResponse,
   GuideResponse,
   LifeListResponse,
   PatchResponse,
@@ -19,6 +20,7 @@ import {
   GUEST_PARAM,
   parseCallRequest,
   parseEatRequest,
+  parseForgetRequest,
   parseShareRequest,
   parseStartRequest,
 } from '../../shared/api.ts';
@@ -46,7 +48,13 @@ type Status = 200 | 400 | 409 | 422 | 503;
 // bite is a few dozen store calls in a row) are always logged: how they feel
 // on Reddit is the open question of the first playtest.
 const SLOW_MS = 1000;
-const ALWAYS_TIMED: readonly string[] = ['start', 'eat', 'call', 'share'];
+const ALWAYS_TIMED: readonly string[] = [
+  'start',
+  'eat',
+  'call',
+  'share',
+  'forget',
+];
 
 // Run a route's work; turn whatever goes wrong into an ApiError.
 const answer = async <Ok extends { ok: true }>(
@@ -88,14 +96,40 @@ const request = async (guest: string | null): Promise<Req> => ({
 const bad = (what: string): GameError =>
   new GameError('bad-request', `bad ${what}`);
 
-// A request body as JSON, or null when there is none or it is not JSON.
-const bodyOf = async (read: () => Promise<unknown>): Promise<unknown> => {
+/**
+ * A request body: undefined when there is none (an empty body), the parsed
+ * value when it is JSON, and MALFORMED when it is something that is not
+ * (a truncated '{', say). A malformed body is answered 400 before the game is
+ * asked anything; an absent one is up to each route's parser.
+ */
+export const MALFORMED: unique symbol = Symbol('malformed');
+
+export const readBody = async (
+  read: () => Promise<string>
+): Promise<unknown> => {
+  let text: string;
   try {
-    return await read();
+    text = await read();
   } catch {
-    return null;
+    return MALFORMED;
+  }
+  if (text.trim() === '') return undefined;
+  try {
+    const value: unknown = JSON.parse(text);
+    return value;
+  } catch {
+    return MALFORMED;
   }
 };
+
+const malformed = (): { body: ApiError; status: Status } => ({
+  body: {
+    ok: false,
+    code: 'bad-request',
+    message: MESSAGES['bad-request'],
+  },
+  status: STATUS['bad-request'],
+});
 
 export const api = new Hono();
 
@@ -109,7 +143,11 @@ api.get('/patch', async (c) => {
 });
 
 api.post('/sitting/start', async (c) => {
-  const raw = await bodyOf(() => c.req.json());
+  const raw = await readBody(() => c.req.text());
+  if (raw === MALFORMED) {
+    const { body, status } = malformed();
+    return c.json(body, status);
+  }
   const { body, status } = await answer<PatchResponse & { ok: true }>(
     'start',
     async () => {
@@ -122,21 +160,29 @@ api.post('/sitting/start', async (c) => {
 });
 
 api.post('/eat', async (c) => {
-  const raw = await bodyOf(() => c.req.json());
+  const raw = await readBody(() => c.req.text());
+  if (raw === MALFORMED) {
+    const { body, status } = malformed();
+    return c.json(body, status);
+  }
   const { body, status } = await answer<EatResponse & { ok: true }>(
     'eat',
     async () => {
       const parsed = parseEatRequest(raw);
       if (parsed === null) throw bad('eat request');
       const req = await request(parsed.guest);
-      return { ok: true, ...(await game.eat(req, parsed.species)) };
+      return { ok: true, ...(await game.eat(req, parsed)) };
     }
   );
   return c.json(body, status);
 });
 
 api.post('/call', async (c) => {
-  const raw = await bodyOf(() => c.req.json());
+  const raw = await readBody(() => c.req.text());
+  if (raw === MALFORMED) {
+    const { body, status } = malformed();
+    return c.json(body, status);
+  }
   const { body, status } = await answer<CallResponse & { ok: true }>(
     'call',
     async () => {
@@ -144,7 +190,7 @@ api.post('/call', async (c) => {
       if (parsed === null) throw bad('call request');
       return {
         ok: true,
-        ...(await game.call(await request(null), parsed.rule)),
+        ...(await game.call(await request(null), parsed)),
       };
     }
   );
@@ -152,12 +198,33 @@ api.post('/call', async (c) => {
 });
 
 api.post('/share', async (c) => {
-  const raw = await bodyOf(() => c.req.json());
+  const raw = await readBody(() => c.req.text());
+  if (raw === MALFORMED) {
+    const { body, status } = malformed();
+    return c.json(body, status);
+  }
   const { body, status } = await answer<ShareResponse & { ok: true }>(
     'share',
     async () => {
-      if (parseShareRequest(raw) === null) throw bad('share request');
-      return { ok: true, ...(await game.share(await request(null))) };
+      const parsed = parseShareRequest(raw);
+      if (parsed === null) throw bad('share request');
+      return { ok: true, ...(await game.share(await request(null), parsed)) };
+    }
+  );
+  return c.json(body, status);
+});
+
+api.post('/forget', async (c) => {
+  const raw = await readBody(() => c.req.text());
+  if (raw === MALFORMED) {
+    const { body, status } = malformed();
+    return c.json(body, status);
+  }
+  const { body, status } = await answer<ForgetResponse & { ok: true }>(
+    'forget',
+    async () => {
+      if (parseForgetRequest(raw) === null) throw bad('forget request');
+      return { ok: true, ...(await game.forget(await request(null))) };
     }
   );
   return c.json(body, status);

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseLogEntry } from '../../shared/log.ts';
-import { ruleKills } from '../../shared/rules.ts';
+import { isRecord, ruleKills } from '../../shared/rules.ts';
 import { parseOpenedFlush } from '../engine/index.ts';
 import type { Store } from '../store.ts';
 import { GameError } from './errors.ts';
@@ -73,6 +73,11 @@ const summarise = (world: World): Record<string, unknown> => {
         }
       }
       tidy = fields;
+    }
+    if (key.startsWith('user:') && typeof value === 'string') {
+      // When they last foraged is the time of their latest row.
+      const user = parseJson(value);
+      tidy = isRecord(user) ? { ...user, foragedAt: 0 } : value;
     }
     out[key] = { expires: ttl !== null, value: tidy };
   }

@@ -38,9 +38,20 @@ import { createMemoryStore, watchedStore } from '../store.memory.ts';
 import type { MemoryStore } from '../store.memory.ts';
 import type { Store, StoreOp } from '../store.ts';
 import { createGame } from './index.ts';
-import type { Deps, Game, Req } from './index.ts';
-import { DAY, KEYS, LOG, PAGES, dayTtlSeconds } from './keys.ts';
+import type {
+  CallMove,
+  DeletedComment,
+  DeletedPost,
+  Deps,
+  EatMove,
+  Game,
+  Req,
+  ShareMove,
+} from './index.ts';
+import { DAY, KEYS, LOG, PAGES, SIT, dayTtlSeconds } from './keys.ts';
+import { loadPatch } from './patch.ts';
 import { parseJson, parsePageRecord } from './records.ts';
+import { shareLineOf } from './share.ts';
 
 export const SALT = '5a17'.repeat(16);
 
@@ -60,7 +71,7 @@ export type World = {
   reddit: FakeReddit;
   deps: Deps;
   /** The game, with every answer checked for secrets. */
-  game: Game;
+  game: TestGame;
   /** Every wait the game asked for, in milliseconds, in order. */
   slept: number[];
   /** What the game logged (console.error and console.log are captured). */
@@ -75,7 +86,9 @@ const canonical = (rule: Rule): string => JSON.stringify(parseRule(rule));
 // flush of a day that is over (the Field Guide tells those). The practice
 // flush's rule is told nowhere but in a finished guest sitting, which
 // answerText takes out before this is looked at.
-const secretsOf = (world: World): { sentences: string[]; jsons: string[] } => {
+const secretsOf = (
+  world: Omit<World, 'game'>
+): { sentences: string[]; jsons: string[] } => {
   const { store } = world;
   const launch = store.peekHash(KEYS.cfg)['launch'];
   if (launch === undefined) return { sentences: [], jsons: [] };
@@ -124,7 +137,7 @@ const secretsOf = (world: World): { sentences: string[]; jsons: string[] } => {
  * watched game.
  */
 export const assertNoSecrets = (
-  world: World,
+  world: Omit<World, 'game'>,
   text: string,
   what: string
 ): void => {
@@ -162,7 +175,34 @@ export const answerText = (out: unknown, what: string): string =>
     }
   ) ?? '';
 
-const watched = (world: World, inner: Game): Game => {
+/**
+ * The game as tests drive it: the same calls, with the request's day and
+ * flush (and a share's shown line) filled in from what the viewer's page
+ * would show when a test gives only the species, the rule or nothing (pass the whole move to send
+ * something else, a stale one say), and a delete trigger's source taken as
+ * the author's own unless a test says otherwise.
+ */
+export type TestGame = Omit<
+  Game,
+  'eat' | 'call' | 'share' | 'postDeleted' | 'commentDeleted'
+> & {
+  eat(req: Req, move: EatMove | number): ReturnType<Game['eat']>;
+  call(req: Req, move: CallMove | Rule): ReturnType<Game['call']>;
+  share(req: Req, move?: Partial<ShareMove>): ReturnType<Game['share']>;
+  postDeleted(
+    now: number,
+    deleted: DeletedPost | string
+  ): ReturnType<Game['postDeleted']>;
+  commentDeleted(
+    now: number,
+    deleted: Omit<DeletedComment, 'byModerator'> & { byModerator?: boolean }
+  ): ReturnType<Game['commentDeleted']>;
+};
+
+// A world before its game is wired.
+type Bare = Omit<World, 'game'>;
+
+const watched = (world: Bare, inner: Game): TestGame => {
   const check = async <T>(what: string, work: Promise<T>): Promise<T> => {
     const before = world.logs.length;
     try {
@@ -186,23 +226,72 @@ const watched = (world: World, inner: Game): Game => {
       );
     }
   };
+  // What the page would send: today, and the flush of the viewer's sitting
+  // (a guest's practice plate is flush 1).
+  const shown = (req: Req): { day: number; flush: number } => {
+    const launch = world.store.peekHash(KEYS.cfg)['launch'];
+    const day =
+      launch === undefined ? 1 : Math.max(1, dayNumber(launch, req.now));
+    if (req.viewer === null) return { day, flush: 1 };
+    const record = parseJson(
+      world.store.peekHash(KEYS.sittings(day))[SIT.sitting(req.viewer.uid)]
+    );
+    const flush = isRecord(record) ? record['flush'] : undefined;
+    return { day, flush: typeof flush === 'number' ? flush : 1 };
+  };
+  // The line the page would print above Share (sitting.shareText), read
+  // off the store itself so that no failure or pause a test set is spent.
+  const shownLine = async (req: Req): Promise<string> => {
+    if (req.viewer === null) return '-';
+    const raw: Deps = { ...world.deps, store: world.store };
+    const patch = await loadPatch(raw, req.now);
+    return (await shareLineOf(raw, patch, req.viewer.uid)) ?? '-';
+  };
   return {
     patch: (req) => check('patch', inner.patch(req)),
     start: (req) => check('start', inner.start(req)),
-    eat: (req, species) => check('eat', inner.eat(req, species)),
-    call: (req, rule) => check('call', inner.call(req, rule)),
-    share: (req) => check('share', inner.share(req)),
+    eat: (req, move) =>
+      check(
+        'eat',
+        inner.eat(
+          req,
+          typeof move === 'number' ? { species: move, ...shown(req) } : move
+        )
+      ),
+    call: (req, move) =>
+      check(
+        'call',
+        inner.call(req, 'rule' in move ? move : { rule: move, ...shown(req) })
+      ),
+    share: async (req, move) => {
+      const day = move?.day ?? shown(req).day;
+      const text = move?.shown ?? (await shownLine(req));
+      return check('share', inner.share(req, { day, shown: text }));
+    },
+    forget: (req) => check('forget', inner.forget(req)),
     lifelist: (req) => check('lifelist', inner.lifelist(req)),
     guide: (req, offset) => check('guide', inner.guide(req, offset)),
     guideDay: (req, day) => check('guideDay', inner.guideDay(req, day)),
-    ensureToday: (now) => check('ensureToday', inner.ensureToday(now)),
+    ensureToday: (now, asker) =>
+      check('ensureToday', inner.ensureToday(now, asker)),
     ensureInstalled: (now) =>
       check('ensureInstalled', inner.ensureInstalled(now)),
     openTestPost: (now) => check('openTestPost', inner.openTestPost(now)),
-    postDeleted: (now, postId) =>
-      check('postDeleted', inner.postDeleted(now, postId)),
+    postDeleted: (now, deleted) =>
+      check(
+        'postDeleted',
+        inner.postDeleted(
+          now,
+          typeof deleted === 'string'
+            ? { postId: deleted, byModerator: false }
+            : deleted
+        )
+      ),
     commentDeleted: (now, deleted) =>
-      check('commentDeleted', inner.commentDeleted(now, deleted)),
+      check(
+        'commentDeleted',
+        inner.commentDeleted(now, { byModerator: false, ...deleted })
+      ),
   };
 };
 
@@ -242,22 +331,20 @@ export const createWorld = (
   };
   console.error = capture;
   console.log = capture;
-  const world: World = {
+  const bare: Bare = {
     clock,
     store,
     reddit,
     deps,
-    game: createGame(deps),
     slept,
     logs,
     checked: { count: 0 },
   };
-  world.game = watched(world, world.game);
-  return world;
+  return { ...bare, game: watched(bare, createGame(deps)) };
 };
 
 /** A second game over the same store and Reddit, for interleaving. */
-export const gameOver = (world: World, store: Store): Game =>
+export const gameOver = (world: World, store: Store): TestGame =>
   watched(world, createGame({ ...world.deps, store }));
 
 export const player = (name: string): ViewerId => ({

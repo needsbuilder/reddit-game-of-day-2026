@@ -22,6 +22,9 @@
 //   /__dev/share-as-app?on=1|0
 //                         while on, Reddit posts share replies under the app's
 //                         name (the server then takes them down: not-as-you)
+//   /__dev/share-mode?mode=off|testers|everyone&testers=a,b
+//                         the app's share settings, as `devvit settings set`
+//                         would leave them (the harness starts at everyone)
 //   /__dev/state          what the world holds, rules included (dev only)
 //
 // It imports from src/; nothing in src/ imports from here.
@@ -37,6 +40,7 @@ import {
   GUEST_PARAM,
   parseCallRequest,
   parseEatRequest,
+  parseForgetRequest,
   parseShareRequest,
   parseStartRequest,
 } from '../../src/shared/api.ts';
@@ -216,7 +220,7 @@ const play = async (
     }
     if (species === undefined) break;
     w.clock.now += 2 * 60_000 + rng.int(4 * 60_000);
-    state = (await w.game.eat(reqAs(w, viewer), species)).state;
+    state = (await w.game.eat(reqAs(w, viewer), { species, day: state.today.day, flush: sitting.flush })).state;
   }
   const sitting = state.sitting;
   if (
@@ -239,7 +243,7 @@ const play = async (
       }
       if (guess !== null) {
         w.clock.now += 2 * 60_000;
-        state = (await w.game.call(reqAs(w, viewer), guess)).state;
+        state = (await w.game.call(reqAs(w, viewer), { rule: guess, day: state.today.day, flush: sitting.flush })).state;
       }
     }
   }
@@ -316,7 +320,7 @@ const crackBy = async (w: World, name: string): Promise<boolean> => {
     const cracking = cracks.find((id) => !ruleKills(opened.rule, id)) ?? cracks[0];
     if (cracking !== undefined) {
       w.clock.now += 60_000;
-      await w.game.eat(reqAs(w, viewer), cracking);
+      await w.game.eat(reqAs(w, viewer), { species: cracking, day, flush: sitting.flush });
       return true;
     }
     // Somebody else narrows it, never to one.
@@ -334,7 +338,7 @@ const crackBy = async (w: World, name: string): Promise<boolean> => {
     }
     if (best === null) continue;
     w.clock.now += 60_000;
-    await w.game.eat(reqAs(w, other), best);
+    await w.game.eat(reqAs(w, other), { species: best, day, flush: theirs.flush });
   }
   return false;
 };
@@ -452,11 +456,23 @@ const reqFrom = (c: Context, guest: string | null): Req => ({
   guest,
 });
 
+/** A body that is not JSON: answered 400 before the game is asked anything. */
+const MALFORMED: unique symbol = Symbol('malformed');
+
+// As src/server/routes/api.ts reads it: an empty body is absent (undefined),
+// one that does not parse is malformed.
 const bodyOf = async (c: Context): Promise<unknown> => {
+  let text: string;
   try {
-    return await c.req.json();
+    text = await c.req.text();
   } catch {
-    return null;
+    return MALFORMED;
+  }
+  if (text.trim() === '') return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return MALFORMED;
   }
 };
 
@@ -470,6 +486,7 @@ app.get('/api/patch', (c) =>
 app.post('/api/sitting/start', async (c) => {
   const raw = await bodyOf(c);
   return answer(c, async () => {
+    if (raw === MALFORMED) throw bad('body');
     const parsed = parseStartRequest(raw);
     if (parsed === null) throw bad('start request');
     return world.game.start(reqFrom(c, parsed.guest));
@@ -478,24 +495,32 @@ app.post('/api/sitting/start', async (c) => {
 app.post('/api/eat', async (c) => {
   const raw = await bodyOf(c);
   return answer(c, async () => {
-    const parsed = parseEatRequest(raw);
+    const parsed = raw === MALFORMED ? null : parseEatRequest(raw);
     if (parsed === null) throw bad('eat request');
-    return world.game.eat(reqFrom(c, parsed.guest), parsed.species);
+    return world.game.eat(reqFrom(c, parsed.guest), parsed);
   });
 });
 app.post('/api/call', async (c) => {
   const raw = await bodyOf(c);
   return answer(c, async () => {
-    const parsed = parseCallRequest(raw);
+    const parsed = raw === MALFORMED ? null : parseCallRequest(raw);
     if (parsed === null) throw bad('call request');
-    return world.game.call(reqFrom(c, null), parsed.rule);
+    return world.game.call(reqFrom(c, null), parsed);
   });
 });
 app.post('/api/share', async (c) => {
   const raw = await bodyOf(c);
   return answer(c, async () => {
-    if (parseShareRequest(raw) === null) throw bad('share request');
-    return world.game.share(reqFrom(c, null));
+    const parsed = raw === MALFORMED ? null : parseShareRequest(raw);
+    if (parsed === null) throw bad('share request');
+    return world.game.share(reqFrom(c, null), parsed);
+  });
+});
+app.post('/api/forget', async (c) => {
+  const raw = await bodyOf(c);
+  return answer(c, async () => {
+    if (raw === MALFORMED || parseForgetRequest(raw) === null) throw bad('forget request');
+    return world.game.forget(reqFrom(c, null));
   });
 });
 app.get('/api/lifelist', (c) =>
@@ -553,6 +578,12 @@ app.get('/__dev/share-as-app', (c) => {
   world.reddit.setRepliesAsApp(shareAsApp);
   return c.json({ shareAsApp });
 });
+app.get('/__dev/share-mode', (c) => {
+  const mode = c.req.query('mode') ?? 'everyone';
+  const testers = c.req.query('testers') ?? '';
+  world.reddit.setSettings({ shareMode: mode, shareTesters: testers });
+  return c.json({ shareMode: mode, shareTesters: testers });
+});
 app.get('/__dev/slow', (c) => {
   slowMs = Number(c.req.query('ms') ?? '0') || 0;
   return c.json({ slowMs });
@@ -585,6 +616,10 @@ app.get('/__dev/state', (c) => {
     oldDay: world.oldDay,
     cast: world.cast,
     posts: world.reddit.posts.map((p) => ({ id: p.id, card: p.card })),
+    // Share replies still up, as Reddit holds them.
+    replies: world.reddit.comments
+      .filter((r) => r.asUser && !world.reddit.deleted.includes(r.id))
+      .map((r) => ({ id: r.id, author: r.author, text: r.text })),
     days,
   });
 });
@@ -633,6 +668,9 @@ const index = (): string => {
     ['Game, from an earlier day', '/game.html?as=quietbracken&post=old'],
     ['Share: replies posted as the app (on)', '/__dev/share-as-app?on=1'],
     ['Share: replies posted as the player (off)', '/__dev/share-as-app?on=0'],
+    ['Share switched off', '/__dev/share-mode?mode=off'],
+    ['Share for testers only (bramblewick)', '/__dev/share-mode?mode=testers&testers=u/bramblewick'],
+    ['Share for everyone', '/__dev/share-mode?mode=everyone'],
     ['World state', '/__dev/state'],
     ['Reset the world', '/__dev/reset'],
   ];

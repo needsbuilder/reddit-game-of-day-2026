@@ -27,7 +27,10 @@ type Op =
   | 'sticky'
   | 'replyAsUser'
   | 'deleteComment'
-  | 'snoovatar';
+  | 'snoovatar'
+  | 'stillPinned'
+  | 'repliesTo'
+  | 'appSettings';
 
 const urlOf = (id: string): string =>
   `https://www.reddit.com/r/test/comments/${id.slice(3)}`;
@@ -52,6 +55,16 @@ export type FakeReddit = RedditPort & {
    * account's name, as Reddit does before the app is approved.
    */
   setRepliesAsApp(on: boolean): void;
+  /**
+   * What appSettings() answers: the app's global settings as the developer
+   * set them. The fake starts with sharing on for everyone
+   * ({ shareMode: 'everyone', shareTesters: '' }), so that tests and the
+   * local harness can share without setting anything; the installed app's
+   * default (devvit.json) is 'off'. Pass {} for settings never set.
+   */
+  setSettings(values: Record<string, unknown>): void;
+  /** A moderator unpins a comment (it stays up, no longer stickied). */
+  unpin(commentId: string): void;
 };
 
 export const createFakeReddit = (): FakeReddit => {
@@ -63,6 +76,10 @@ export const createFakeReddit = (): FakeReddit => {
   const failing = new Map<Op, number>();
   const lost = new Map<Op, number>();
   let current: ViewerId | null = null;
+  let settings: Record<string, unknown> = {
+    shareMode: 'everyone',
+    shareTesters: '',
+  };
 
   const step = async (op: Op): Promise<void> => {
     await Promise.resolve();
@@ -97,6 +114,13 @@ export const createFakeReddit = (): FakeReddit => {
     },
     setRepliesAsApp: (on) => {
       asApp = on;
+    },
+    setSettings: (values) => {
+      settings = { ...values };
+    },
+    unpin: (commentId) => {
+      const comment = comments.find((c) => c.id === commentId);
+      if (comment !== undefined) comment.sticky = false;
     },
 
     createPost: async (post) => {
@@ -139,6 +163,22 @@ export const createFakeReddit = (): FakeReddit => {
       if (comment === undefined) throw new Error('no such comment');
       comment.sticky = true;
     },
+    stillPinned: async (commentId) => {
+      await step('stillPinned');
+      return comments.some((c) => c.id === commentId && c.sticky);
+    },
+    repliesTo: async (commentId) => {
+      await step('repliesTo');
+      return comments
+        .filter((c) => c.parent === commentId)
+        .reverse()
+        .map((c) => ({
+          id: c.id,
+          author: c.author,
+          byApp: c.author === FAKE_APP_NAME,
+          text: c.text,
+        }));
+    },
     replyAsUser: async (commentId, text, viewerName) => {
       await step('replyAsUser');
       made += 1;
@@ -174,6 +214,10 @@ export const createFakeReddit = (): FakeReddit => {
     snoovatar: async (name) => {
       await step('snoovatar');
       return `https://i.redd.it/snoovatar/${name}.png`;
+    },
+    appSettings: async () => {
+      await step('appSettings');
+      return { ...settings };
     },
   };
 };

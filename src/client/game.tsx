@@ -23,6 +23,7 @@ import type {
   LifeListRow,
   Page,
   PatchState,
+  ShareOutcome,
 } from '../shared/api.ts';
 import type { Literal } from '../shared/rules.ts';
 import {
@@ -37,7 +38,13 @@ import { warm, want } from './art/cache.ts';
 import { capLook } from './art/gen.ts';
 import { epitaphFor, survivalLineFor } from './copy/select.ts';
 import { readLocal, writeLocal } from './local.ts';
-import { askToLogIn, goTo, say, subredditName } from './platform.ts';
+import {
+  askToLogIn,
+  canPostAsYou,
+  goTo,
+  say,
+  subredditName,
+} from './platform.ts';
 import { isMuted, onMuteChange, play, setMuted, unlockSound } from './sound.ts';
 import { CallForm, CallWords } from './ui/Call.tsx';
 import { EndCard } from './ui/End.tsx';
@@ -52,8 +59,10 @@ import {
   LifeList,
   LoadingLine,
   PastDay,
+  PrivacyNote,
   RetryNotice,
 } from './ui/Screens.tsx';
+import type { ForgetLine } from './ui/Screens.tsx';
 import { Stage } from './ui/Stage.tsx';
 import type { StagePhase } from './ui/Stage.tsx';
 import {
@@ -114,7 +123,12 @@ type Screen =
     }
   | { kind: 'call' }
   | { kind: 'end' }
-  | { kind: 'lifelist'; rows: LifeListRow[] | null }
+  | { kind: 'lifelist'; rows: LifeListRow[] | null; forget: ForgetLine }
+  | {
+      kind: 'privacy';
+      /** The life list it was opened from, to go back to as it was. */
+      back: Screen | null;
+    }
   | {
       kind: 'guide';
       lines: GuideLine[];
@@ -139,7 +153,51 @@ const PASSING_SCREENS: ReadonlySet<Screen['kind']> = new Set([
   'retry',
   'lifelist',
   'guide',
+  'privacy',
 ]);
+
+/**
+ * Screens where the Log or the call form stands open: while the page is in
+ * view they read the patch again now and then, so another forager's bite or
+ * a crack shows without a tap.
+ */
+const POLLED_SCREENS: ReadonlySet<Screen['kind']> = new Set([
+  'plate',
+  'call',
+  'end',
+  'lifelist',
+  'guide',
+]);
+
+/** How often a polled screen reads the patch again, while in view. */
+const POLL_MS = 45_000;
+/** Focus and visibility often come together: one read for both. */
+const WAKE_GAP_MS = 4_000;
+
+/**
+ * May a quiet read of the patch land on this screen now? Never during the
+ * chew, a loading or retry screen, a past day, or while a list is still
+ * coming in or a name is being struck out.
+ */
+const quietReadable = (s: Screen): boolean => {
+  switch (s.kind) {
+    case 'plate':
+    case 'call':
+    case 'end':
+    case 'cracked':
+    case 'privacy':
+      return true;
+    case 'lifelist':
+      return s.rows !== null && s.forget.kind !== 'taking';
+    case 'guide':
+      return !s.loading;
+    case 'loading':
+    case 'retry':
+    case 'past':
+    case 'stage':
+      return false;
+  }
+};
 
 type Ui = {
   sel: number | null;
@@ -215,6 +273,8 @@ const useMuted = (): boolean =>
 
 const UNREACHABLE = 'The patch could not be reached.';
 const NOT_EATEN = 'That one could not be eaten just now.';
+/** A tap from a page that showed a sitting the patch has moved on from. */
+const MOVED_ON = 'The patch had moved on while this page was open.';
 
 // --- the page --------------------------------------------------------------------
 
@@ -231,7 +291,9 @@ export const Game = () => {
   const retrying = useRef(false);
   const retry = useRef<() => Promise<void>>(async () => {});
   const pastSeen = useRef(false);
-  const focusNext = useRef<'heading' | 'primary' | 'blank' | null>(null);
+  const focusNext = useRef<'heading' | 'primary' | 'blank' | 'line' | null>(
+    null
+  );
   const root = useRef<HTMLDivElement>(null);
   const backTo = useRef<Screen | null>(null);
   // The screen as last set, and how many times it has been set: an answer
@@ -241,6 +303,10 @@ export const Game = () => {
   // The day the page last landed on: an answer of another day means the UTC
   // day turned while the page was open.
   const landedDay = useRef<number | null>(null);
+  // Taps made, so a quiet read sent before one never overwrites its answer.
+  const acts = useRef(0);
+  const reading = useRef(false);
+  const lastRead = useRef(0);
 
   const patchUi = (change: Partial<Ui>) => setUi((u) => ({ ...u, ...change }));
 
@@ -421,6 +487,7 @@ export const Game = () => {
   const once = async (work: () => Promise<void>): Promise<void> => {
     if (busy.current) return;
     busy.current = true;
+    acts.current += 1;
     try {
       await work();
     } finally {
@@ -508,9 +575,15 @@ export const Game = () => {
 
   const chew = (index: number) =>
     once(async () => {
-      const sitting = state?.sitting;
+      const s = state;
+      const sitting = s?.sitting;
       const species = sitting?.hand[index];
-      if (sitting === undefined || sitting === null || species === undefined)
+      if (
+        s === null ||
+        sitting === undefined ||
+        sitting === null ||
+        species === undefined
+      )
         return;
       unlockSound();
       const dots = sitting.dots[index] ?? 1;
@@ -551,8 +624,9 @@ export const Game = () => {
       );
       play('swallow', quick ? 0.75 : 1.8);
 
+      const shown = { day: s.today.day, flush: sitting.flush };
       const started = Date.now();
-      const answer = await patiently(() => api.eat(species));
+      const answer = await patiently(() => api.eat(species, shown));
       const left = total - (Date.now() - started);
       if (left > 0) await wait(left);
       timers.forEach((t) => window.clearTimeout(t));
@@ -571,6 +645,12 @@ export const Game = () => {
         return;
       }
       if (adopt(answer.state)) return;
+      if (answer.eat.verdict === 'stale') {
+        // The page showed a sitting the patch has moved on from: nothing was
+        // eaten. Wherever the sitting now stands, with the reason in print.
+        await land(answer.state, { focus: true, notice: MOVED_ON });
+        return;
+      }
       const v = verdictOf(answer.state, species, answer.eat);
       if (v === null) {
         // Refused (dead or called in another tab, a full hand...): wherever
@@ -704,16 +784,20 @@ export const Game = () => {
       case 'no-sitting':
       case 'eat-first':
         return { verdict: outcome.verdict };
+      case 'stale':
+        // Not a refusal of the guess: commit lands on the fresh state.
+        return null;
     }
   };
 
   const commit = () =>
     once(async () => {
       const s = state;
-      if (s === null) return;
+      if (s === null || s.sitting === null) return;
       const rule = guessRule(s.flush.tier, ui.guess);
       if (rule === null) return;
-      const answer = await patiently(() => api.call(rule));
+      const shown = { day: s.today.day, flush: s.sitting.flush };
+      const answer = await patiently(() => api.call(rule, shown));
       if (!answer.ok) {
         failed(answer, async () => {
           go({ kind: 'call' });
@@ -722,6 +806,12 @@ export const Game = () => {
         return;
       }
       if (adopt(answer.state)) return;
+      if (answer.call.verdict === 'stale') {
+        // Nothing was called: the form was for a sitting the patch has moved
+        // on from. Show where it stands now.
+        await land(answer.state, { focus: true, notice: MOVED_ON });
+        return;
+      }
       const refusal = refusalOf(answer.call);
       const now = answer.state.sitting;
       if (
@@ -757,10 +847,24 @@ export const Game = () => {
 
   // --- the account ---------------------------------------------------------------------
 
-  const share = () =>
-    once(async () => {
+  const share = (event: MouseEvent): void => {
+    // First, with nothing awaited before it: Reddit asks for the player's
+    // leave only inside the tap itself.
+    const leave = canPostAsYou(event);
+    // The line printed above the button as it was tapped: the server posts
+    // its own line only if it is still this one.
+    const day = state?.today.day;
+    const shown = state?.sitting?.shareText ?? null;
+    void once(async () => {
+      if (day === undefined || shown === null) return;
+      if (!(await leave)) {
+        // Reddit would not let the game post for them: nothing is sent.
+        play('scratch');
+        patchUi({ share: 'no-consent' });
+        return;
+      }
       patchUi({ share: 'sending' });
-      const answer = await patiently(() => api.share());
+      const answer = await patiently(() => api.share(day, shown));
       if (!answer.ok) {
         // Only Reddit's own refusal is told as a refusal; anything else
         // (unreachable, busy past the retries) may go through next time.
@@ -776,20 +880,17 @@ export const Game = () => {
         askToLogIn();
         return;
       }
+      if (verdict === 'stale') {
+        // The account shown was of a day that is over, or another window
+        // ate or called since: nothing was posted, and the account lands
+        // again with the line Share would post now.
+        await land(answer.state, { focus: true, notice: MOVED_ON });
+        return;
+      }
       play('scratch');
-      patchUi({
-        share:
-          verdict === 'ok' || verdict === 'already-shared'
-            ? 'shared'
-            : verdict === 'in-flight'
-              ? 'in-flight'
-              : verdict === 'no-thread'
-                ? 'no-thread'
-                : verdict === 'not-as-you'
-                  ? 'not-as-you'
-                  : 'ready',
-      });
+      patchUi({ share: shareLineFor(verdict) });
     });
+  };
 
   const readTheories = () => {
     const url = state?.today.postUrl ?? null;
@@ -806,7 +907,7 @@ export const Game = () => {
 
   const loadLifeList = async (): Promise<void> => {
     focusNext.current = 'heading';
-    go({ kind: 'lifelist', rows: null });
+    go({ kind: 'lifelist', rows: null, forget: { kind: 'link' } });
     const mine = moves.current;
     const answer = await patiently(() => api.lifeList());
     if (moves.current !== mine) return;
@@ -815,7 +916,54 @@ export const Game = () => {
       return;
     }
     if (adopt(answer.state)) return;
-    go({ kind: 'lifelist', rows: answer.lifelist });
+    go({ kind: 'lifelist', rows: answer.lifelist, forget: { kind: 'link' } });
+  };
+
+  /** The life list's line about taking one's name out, moved on. */
+  const forgetLine = (forget: ForgetLine) => {
+    const now = screenNow.current;
+    if (now.kind !== 'lifelist') return;
+    focusNext.current = 'line';
+    go({ ...now, forget });
+  };
+
+  const forgetName = () =>
+    once(async () => {
+      forgetLine({ kind: 'taking' });
+      const mine = moves.current;
+      const answer = await patiently(() => api.forget());
+      if (moves.current !== mine) return;
+      if (!answer.ok) {
+        if (!api.isUnreachable(answer) && answer.code !== 'busy') {
+          say(answer.message);
+        }
+        forgetLine({ kind: 'failed' });
+        return;
+      }
+      if (adopt(answer.state)) return;
+      forgetLine({ kind: 'done', forgot: answer.forgot });
+    });
+
+  const openPrivacy = () => {
+    const now = screenNow.current;
+    if (now.kind === 'privacy') return;
+    focusNext.current = 'heading';
+    if (now.kind === 'lifelist') {
+      go({ kind: 'privacy', back: now });
+      return;
+    }
+    rememberBack();
+    go({ kind: 'privacy', back: null });
+  };
+
+  const privacyBack = () => {
+    const now = screenNow.current;
+    if (now.kind === 'privacy' && now.back !== null) {
+      focusNext.current = 'heading';
+      go(now.back);
+      return;
+    }
+    goBack();
   };
 
   const openLifeList = () => {
@@ -885,6 +1033,58 @@ export const Game = () => {
       markSeen(pageKey(page));
       if (state !== null) await land(state, { focus: true });
     });
+
+  // --- keeping the page fresh ------------------------------------------------------
+
+  /**
+   * Read the patch again, quietly, and take what it says: another forager's
+   * bite, a crack, the day turning. One read at a time and never while a tap
+   * is being answered; an answer that comes back after a tap or a move is
+   * dropped, and a failure says nothing (the next read may do better).
+   */
+  const quietRead = async (): Promise<void> => {
+    if (reading.current || busy.current || retrying.current) return;
+    if (!quietReadable(screenNow.current)) return;
+    reading.current = true;
+    lastRead.current = Date.now();
+    const mine = moves.current;
+    const act = acts.current;
+    try {
+      const answer = await api.getPatch();
+      if (!answer.ok || busy.current) return;
+      if (moves.current !== mine || acts.current !== act) return;
+      adopt(answer.state);
+    } finally {
+      reading.current = false;
+    }
+  };
+
+  // Coming back to the page (another tab, the app in the background, the
+  // feed and back): read the patch again.
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastRead.current < WAKE_GAP_MS) return;
+      void quietRead();
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    return () => {
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // While the Log or the call form is open and in view, now and then.
+  useEffect(() => {
+    if (!POLLED_SCREENS.has(screen.kind)) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void quietRead();
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen.kind]);
 
   // --- render ----------------------------------------------------------------------------
 
@@ -1230,9 +1430,11 @@ export const Game = () => {
               // flush for a player, the practice flush for a guest.
               tally={tallyOf(playFlush(s))}
               share={ui.share}
-              onShare={() => void share()}
+              onShare={share}
               onLifeList={openLifeList}
+              onPrivacy={openPrivacy}
               onLogIn={askToLogIn}
+              notice={ui.notice}
             />
           )}
           {theLog()}
@@ -1332,7 +1534,14 @@ export const Game = () => {
       body = (
         <>
           {head(s)}
-          <LifeList rows={rows} />
+          <LifeList
+            rows={rows}
+            forget={screen.forget}
+            onAsk={() => forgetLine({ kind: 'asking' })}
+            onForget={() => void forgetName()}
+            onLeave={() => forgetLine({ kind: 'link' })}
+            onPrivacy={openPrivacy}
+          />
           {theLog()}
           <Bar>
             <Btn kind="plain" label="Back" primary onClick={goBack} />
@@ -1342,6 +1551,17 @@ export const Game = () => {
                 so far
               </PencilNote>
             )}
+          </Bar>
+        </>
+      );
+    } else if (screen.kind === 'privacy') {
+      pageClass = 'page page--list page--note';
+      body = (
+        <>
+          {head(s)}
+          <PrivacyNote />
+          <Bar>
+            <Btn kind="plain" label="Back" primary onClick={privacyBack} />
           </Bar>
         </>
       );
@@ -1413,6 +1633,24 @@ export const Game = () => {
       <main className={pageClass}>{body}</main>
     </div>
   );
+};
+
+/** Where the share line stands after the server's answer. */
+const shareLineFor = (
+  verdict: Exclude<ShareOutcome['verdict'], 'login-required' | 'stale'>
+): ShareLine => {
+  switch (verdict) {
+    case 'ok':
+    case 'already-shared':
+      return 'shared';
+    case 'in-flight':
+    case 'no-thread':
+    case 'not-as-you':
+    case 'off':
+      return verdict;
+    case 'nothing-to-share':
+      return 'ready';
+  }
 };
 
 const subName = (): string => {

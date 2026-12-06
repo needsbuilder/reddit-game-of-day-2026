@@ -20,7 +20,11 @@ export const cron = new Hono();
 const run = async (label: string): Promise<boolean> => {
   try {
     const today = await game.ensureToday(Date.now());
-    if (!today.pinned) {
+    if (today.held) {
+      console.log(
+        `[cron] ${label}: day ${today.day} is held: a moderator removed its post or pinned comment ("Open today's patch" makes it again)`
+      );
+    } else if (!today.pinned) {
       console.log(`[cron] ${label}: day ${today.day} is not complete yet`);
     }
     return true;

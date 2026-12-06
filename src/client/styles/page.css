@@ -2364,3 +2364,110 @@
 .past-fig figcaption .fig-ref {
   font-style: normal;
 }
+
+/* --- what Share would post, and under whose name --------------------------------------- */
+/* Before the tap, in print: the reply word for word, its figures set in a
+   plain face with lining figures (the book's face has none that read
+   plainly: its 1 is a small capital I, its 0 an o; the hand's 1 is a
+   slash), and the signature it goes out under. Faces every device already
+   has, so nothing is fetched. */
+.end-share-preview {
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.3;
+  color: var(--ink-soft);
+}
+.end-share-quote {
+  font-style: normal;
+  color: var(--ink);
+}
+.end-share-preview .num {
+  font-family:
+    'Times New Roman', Times, 'Noto Serif', 'Liberation Serif', serif;
+  font-variant-numeric: lining-nums;
+  font-style: normal;
+}
+/* Why a tap posted nothing, closing the line it would post. */
+.end-share-again {
+  color: var(--ink);
+}
+.end-share-preview .signed {
+  font-size: var(--h-small);
+}
+
+/* --- under the life list: taking one's name out, and how it is used ---------------------- */
+
+.list-more {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  padding-top: 4px;
+  font-size: var(--t-small);
+}
+.list-more .btn-text {
+  padding-left: 0;
+  font-size: var(--t-body);
+}
+.list-ask-line {
+  padding-top: 10px;
+  line-height: 1.3;
+}
+.list-told {
+  padding-top: 10px;
+  font-style: italic;
+  font-size: var(--t-small);
+  line-height: 1.3;
+  color: var(--ink-soft);
+}
+.list-told .btn-text {
+  font-size: var(--t-small);
+}
+/* Words to read once Strike it out is tapped, not a control: no ring. */
+.list-told[data-focus='line']:focus {
+  outline: none;
+}
+
+/* --- how your name is used ---------------------------------------------------------------- */
+
+.note-para {
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.35;
+}
+.note-lead {
+  font-family: var(--caps);
+}
+
+@media (min-width: 760px) {
+  .page--note .list {
+    max-width: 720px;
+    width: 100%;
+    justify-self: center;
+  }
+}
+
+/* Room for the share line. Where the Log under or beside the account carries
+   the same tally (a tall phone, the spread), the account gives its own up
+   while the share line stands; on a short phone, where the account is
+   alone, its small plate draws a little smaller and the tally goes without
+   its label instead. */
+@media (min-height: 701px), (min-width: 760px) {
+  .endcard:has(.end-share-preview) .end-patch {
+    display: none;
+  }
+  .endcard:has(.end-share-preview) .end-art {
+    width: min(80%, 84px);
+  }
+}
+@media (max-height: 700px) and (max-width: 759px) {
+  .endcard:has(.end-share-preview) {
+    gap: 2px;
+  }
+  .endcard:has(.end-share-preview) .end-art {
+    width: min(80%, 84px);
+  }
+  /* The tally alone, as the Log's head sets it. */
+  .endcard:has(.end-share-preview) .end-patch-label {
+    display: none;
+  }
+}

@@ -272,7 +272,10 @@ export const crackedUnderYou = (state: PatchState): boolean =>
 export type Closed =
   /** The viewer's own tasting (or call) cracked it (sitting.crackedBy). */
   | 'self'
-  /** Cracked by somebody else while the sitting still had bites to eat. */
+  /**
+   * Cracked by somebody else after the sitting's first bite, while it still
+   * had bites to eat.
+   */
   | 'mid'
   /** Cracked after the sitting had done what it could (or had called). */
   | 'since'
@@ -289,7 +292,12 @@ export const closedHow = (state: PatchState): Closed | null => {
   if (sitting === null || sitting.practice) return null;
   if (crackedUnderYou(state)) {
     if (sitting.crackedBy === 'you') return 'self';
-    return !sitting.called && !sitting.dead && sitting.bitesLeft > 0
+    // Chewing takes a bite: a sitting that has eaten nothing was idle, not
+    // interrupted (a quiet reread brings the crack without a tap).
+    return sitting.bites.length > 0 &&
+      !sitting.called &&
+      !sitting.dead &&
+      sitting.bitesLeft > 0
       ? 'mid'
       : 'since';
   }
@@ -578,6 +586,11 @@ export type Account = {
   shared: boolean;
   /** Offer the Share button (sitting.canShare). */
   canShare: boolean;
+  /**
+   * The exact line Share would post (sitting.shareText), printed above the
+   * button with whose name it goes out under; null when it is not offered.
+   */
+  shareText: string | null;
   /** A guest's practice rule as a sentence, once their sitting is over. */
   practiceRule: string | null;
 };
@@ -619,6 +632,10 @@ export const accountOf = (state: PatchState): Account | null => {
     canCall: sitting.canCall && !sitting.called,
     shared: sitting.shared,
     canShare: sitting.canShare && state.viewer.kind === 'player',
+    shareText:
+      sitting.canShare && state.viewer.kind === 'player'
+        ? (sitting.shareText ?? null)
+        : null,
     practiceRule: sitting.practiceRule?.sentence ?? null,
   };
 };

@@ -62,6 +62,8 @@ test('each step Reddit refuses is finished by a later run', async () => {
     day: 1,
     post: null,
     pinned: false,
+    held: false,
+    remade: null,
   });
   assert.equal(reddit.posts.length, 0);
 
@@ -128,16 +130,21 @@ test('a comment that will not pin is given up on after a few tries', async () =>
     assert.equal(today.pinned, false);
     world.clock.now += 30 * MINUTE;
   }
-  // Six tries, then the day is left as it is: the comment is there to be
-  // replied under, pinned or not.
+  // Six tries, then the day is left as it is. A score reply must hang under
+  // a pinned comment, so with none pinned there is no thread to share under.
   assert.equal(world.store.peekHash(KEYS.day(1))[DAY.pinTries], '6');
   assert.equal(reddit.comments.length, 1);
   const ann = player('ann');
   const state = (await game.start(reqOf(world, ann))).state;
   const bite = pick(world, state, 'safe');
   assert.ok(bite !== null);
-  await game.eat(reqOf(world, ann), bite);
-  assert.equal((await game.share(reqOf(world, ann))).share.verdict, 'ok');
+  const ate = await game.eat(reqOf(world, ann), bite);
+  assert.equal(sittingIn(ate.state).canShare, false);
+  assert.equal(
+    (await game.share(reqOf(world, ann))).share.verdict,
+    'no-thread'
+  );
+  assert.equal(reddit.comments.length, 1);
 });
 
 test('an abandoned claim is taken over after thirty minutes, not before', async () => {
@@ -152,6 +159,8 @@ test('an abandoned claim is taken over after thirty minutes, not before', async 
     day: 1,
     post: null,
     pinned: false,
+    held: false,
+    remade: null,
   });
   assert.equal(reddit.posts.length, 0);
 
@@ -230,21 +239,22 @@ test('a share is a reply under the pinned comment, once, in a line the server wr
   const pinned = reddit.comments[0];
   assert.ok(pinned !== undefined);
 
-  // Reddit refuses once: nothing is posted, she is told so with a code of
-  // its own (not "try again in a moment", which is for the store), and she
-  // may try again.
+  // Reddit refuses once: nothing is posted. The thread shows no reply, but a
+  // listing can lag behind a reply Reddit took, so her claim is held until
+  // the tick has given it time; then she may try again.
   reddit.failNext('replyAsUser');
-  await assert.rejects(
-    game.share(reqOf(world, ann)),
-    (error) => error instanceof GameError && error.code === 'share-refused'
+  assert.equal(
+    (await game.share(reqOf(world, ann))).share.verdict,
+    'in-flight'
   );
+  assert.equal(reddit.comments.length, 1);
+  world.clock.now += 30 * 60_000;
+  await game.ensureToday(world.clock.now);
   assert.equal(
     sittingIn((await game.patch(reqOf(world, ann))).state).shared,
     false
   );
-  assert.equal(reddit.comments.length, 1);
   assert.equal(store.peekHash(KEYS.sittings(1))[SIT.share(ann.uid)], undefined);
-  assert.ok(world.logs.some((line) => line.includes('[share]')));
 
   const points = sittingIn(state).points;
   const shared = await game.share(reqOf(world, ann));

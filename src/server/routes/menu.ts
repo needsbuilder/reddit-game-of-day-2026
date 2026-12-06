@@ -7,13 +7,28 @@ import { describeError } from '../game/index.ts';
 
 export const menu = new Hono();
 
-// "Open today's patch": make sure today's post exists, then go to it.
+// What the menu says when its tap made again what a moderator removed.
+const REMADE = {
+  post: "Today's patch was posted again.",
+  comment: "Today's pinned comment was posted again.",
+} as const;
+
+// "Open today's patch": make sure today's post exists, then go to it. A
+// moderator asking is on purpose: a post or pinned comment that a moderator
+// removed earlier today is made again (the tick never does that), and the
+// toast says so, since the same item is also just the way to the post.
 menu.post('/open-today', async (c) => {
   try {
-    const today = await game.ensureToday(Date.now());
+    const today = await game.ensureToday(Date.now(), 'menu');
     if (today.post === null) {
       return c.json<UiResponse>({
         showToast: "Today's patch is being opened. Try again in a moment.",
+      });
+    }
+    if (today.remade !== null) {
+      return c.json<UiResponse>({
+        navigateTo: today.post.url,
+        showToast: REMADE[today.remade],
       });
     }
     return c.json<UiResponse>({ navigateTo: today.post.url });

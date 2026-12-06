@@ -6,11 +6,16 @@
 //   one of our daily posts   its day forgets it (post, url, the claims on
 //                            posting it, and its pinned comment with it). If
 //                            it was today's, the next ensureToday (the
-//                            half-hourly tick) makes today's post again.
-//                            Nothing is posted from the trigger itself.
+//                            half-hourly tick) makes today's post again,
+//                            unless a moderator or an admin removed it: then
+//                            the day is held (nopost) and only the
+//                            moderators' menu makes it again. Nothing is
+//                            posted from the trigger itself.
 //   a day's pinned comment   its day forgets it (comment, pinned, the pin
 //                            tries, the claims on commenting). For today the
-//                            next ensureToday posts and pins a new one.
+//                            next ensureToday posts and pins a new one,
+//                            unless a moderator or an admin removed it
+//                            (nocomment, as above).
 //   a player's share reply   the mark that holds its id becomes SHARE_GONE:
 //                            the id goes, and the day's share stays spent
 //                            (one reply a day).
@@ -19,13 +24,22 @@
 //                            subreddit comes here, so the cheap tests come
 //                            first and nothing is read whole.
 //
+// Who removed it is told by the trigger's source: the author (the app
+// account, for our post and pinned comment) deleting their own is USER;
+// anything else (MODERATOR, ADMIN, or a source the trigger does not tell) is
+// taken as a removal that must not be undone by a robot.
+//
 // Delivery is at least once and in any order, so each step only removes what
-// still names the deleted id: a second delivery finds nothing to do, and a
-// late one cannot remove a newer post or comment made since.
+// still names the deleted id, and compares and deletes in one watched
+// transaction (persist.ts, writeIfStill): a second delivery finds nothing to
+// do, and a late one cannot remove a newer post or comment made since, even
+// if it was paused between its read and its write while the newer one was
+// made.
 
 import { DAY, KEYS, KEEP_DAYS, SIT, dayTtlSeconds } from './keys.ts';
 import { expiringHash, todayOf } from './patch.ts';
 import type { Deps } from './patch.ts';
+import { writeIfStill } from './persist.ts';
 import { SHARE_GONE, parseCfg } from './records.ts';
 import type { Cfg } from './records.ts';
 
@@ -39,6 +53,16 @@ export type Deleted =
   | 'stray'
   | 'ignored';
 
+/** A deleted post, as the trigger tells it. */
+export type DeletedPost = {
+  postId: string;
+  /**
+   * Removed by a moderator or an admin (or by somebody the trigger does not
+   * name), rather than deleted by its own author.
+   */
+  byModerator: boolean;
+};
+
 /** A deleted comment, as the trigger tells it. */
 export type DeletedComment = {
   commentId: string;
@@ -46,6 +70,8 @@ export type DeletedComment = {
   parentId: string;
   /** Its author's user id ("t2_..."), when the trigger says. */
   authorId: string | null;
+  /** As DeletedPost.byModerator. */
+  byModerator: boolean;
 };
 
 // How far back a deleted id is looked for. Share marks expire with their
@@ -91,26 +117,39 @@ const commentFields = (meta: Record<string, string>): string[] => [
 export const postDeleted = async (
   deps: Deps,
   now: number,
-  postId: string
+  deleted: DeletedPost
 ): Promise<Deleted> => {
+  const { postId, byModerator } = deleted;
   const cfg = await cfgOf(deps);
   if (cfg === null) return 'ignored';
   const today = todayOf(cfg, now);
   const day = await dayHolding(deps, today, DAY.post, postId);
   if (day === null) return 'ignored';
   const key = KEYS.day(day);
-  const meta = await deps.store.hGetAll(key);
-  // Read again: a run that made a newer post since must keep it.
-  if (meta[DAY.post] !== postId) return 'ignored';
-  // The pinned comment hangs under the post and goes with it. With the
-  // claims gone, the next run posts at once instead of looking on Reddit
-  // first (where the deleted post might still be listed).
-  await deps.store.hDel(key, [
-    DAY.post,
-    DAY.url,
-    ...claimsOn(meta, DAY.post),
-    ...commentFields(meta),
-  ]);
+  // Compared and deleted in one transaction: a run that made a newer post
+  // since must keep it. The pinned comment hangs under the post and goes
+  // with it. With the claims gone, the next run posts at once instead of
+  // looking on Reddit first (where the deleted post might still be listed),
+  // unless a moderator's removal holds the day.
+  const done = await writeIfStill(deps.store, key, (meta) => {
+    if (meta[DAY.post] !== postId) return null;
+    return [
+      {
+        op: 'hDel',
+        key,
+        fields: [
+          DAY.post,
+          DAY.url,
+          ...claimsOn(meta, DAY.post),
+          ...commentFields(meta),
+        ],
+      },
+      ...(byModerator
+        ? [{ op: 'hSet' as const, key, fieldValues: { [DAY.postHeld]: '1' } }]
+        : []),
+    ];
+  });
+  if (!done) return 'ignored';
   return day === today ? 'todays-post' : 'past-post';
 };
 
@@ -121,7 +160,7 @@ export const commentDeleted = async (
   deleted: DeletedComment
 ): Promise<Deleted> => {
   const { store } = deps;
-  const { commentId, parentId, authorId } = deleted;
+  const { commentId, parentId, authorId, byModerator } = deleted;
   const cfg = await cfgOf(deps);
   if (cfg === null) return 'ignored';
   const today = todayOf(cfg, now);
@@ -134,9 +173,22 @@ export const commentDeleted = async (
   const pinnedDay = await dayHolding(deps, today, DAY.comment, commentId);
   if (pinnedDay !== null) {
     const key = KEYS.day(pinnedDay);
-    const meta = await store.hGetAll(key);
-    if (meta[DAY.comment] !== commentId) return 'ignored';
-    await store.hDel(key, commentFields(meta));
+    const done = await writeIfStill(store, key, (meta) => {
+      if (meta[DAY.comment] !== commentId) return null;
+      return [
+        { op: 'hDel', key, fields: commentFields(meta) },
+        ...(byModerator
+          ? [
+              {
+                op: 'hSet' as const,
+                key,
+                fieldValues: { [DAY.commentHeld]: '1' },
+              },
+            ]
+          : []),
+      ];
+    });
+    if (!done) return 'ignored';
     return pinnedDay === today ? 'todays-comment' : 'past-comment';
   }
 

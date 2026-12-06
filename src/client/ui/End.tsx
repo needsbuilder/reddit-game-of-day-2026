@@ -1,11 +1,12 @@
 // The end card: the account, rendered. A bill made out to the forager: the
 // hand as a small plate, a line for each thing eaten, the totals written in,
-// the patch's tally, and one row of underlined words: share the result, the
-// life list. (The bar under it carries the call while it is open, else the
-// Field Guide.)
+// the patch's tally, the line Share would post and under whose name, and one
+// row of underlined words: share the result, the life list, how the name is
+// used. (The bar under it carries the call while it is open, else the Field
+// Guide.)
 
 import { useEffect, useRef } from 'react';
-import type { RefObject } from 'react';
+import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import type { Account, Figure, Tally as TallyData } from '../view/model.ts';
 import { Count, count, plural, shortName } from '../words.ts';
 import { fateMark } from './helpers.ts';
@@ -21,9 +22,31 @@ export type ShareLine =
   | 'refused'
   | 'no-thread'
   | 'not-as-you'
+  | 'no-consent'
+  | 'off'
   | 'failed';
 
-const SHARE_DONE: Record<Exclude<ShareLine, 'ready' | 'failed'>, string> = {
+/**
+ * Lines that leave Share to tap again, and the words of that tap. The line
+ * closes the printed preview (the tap posts what it says), and the tap
+ * takes Share's place in the card's row of links.
+ */
+const SHARE_AGAIN = {
+  failed: { line: 'The patch could not be reached.', tap: 'Try again' },
+  // Reddit answered the tap itself; a prompt waved away by accident is
+  // asked again only inside another real tap.
+  'no-consent': {
+    line: 'Reddit has not given the game leave to post for you.',
+    tap: 'Ask again',
+  },
+} as const;
+
+type AgainLine = keyof typeof SHARE_AGAIN;
+
+const isAgain = (line: ShareLine): line is AgainLine =>
+  line === 'failed' || line === 'no-consent';
+
+const SHARE_DONE: Record<Exclude<ShareLine, 'ready' | AgainLine>, string> = {
   sending: 'Writing your reply.',
   shared: 'Shared under the pinned comment.',
   'in-flight': 'Your reply is being posted.',
@@ -34,7 +57,32 @@ const SHARE_DONE: Record<Exclude<ShareLine, 'ready' | 'failed'>, string> = {
   // down, and when the server, cooling off, did not try at all.
   'not-as-you':
     'Reddit would only post it under the game’s name just now, so nothing of yours is up. It can be shared later.',
+  off: 'Sharing is not open here yet, so nothing was posted.',
 };
+
+/** Can Share be tapped (again) from this line? */
+const shareTappable = (line: ShareLine): boolean =>
+  line === 'ready' || isAgain(line);
+
+/**
+ * Print with its figures set in a plain face: the book's face has old-style
+ * figures only (its 1 reads as a small capital I, its 0 as an o), so the
+ * share line's figures are set in lining ones and read exactly as Reddit
+ * will show them.
+ */
+const PlainFigures = ({ text }: { text: string }) => (
+  <>
+    {text.split(/(\d+)/).map((part, i) =>
+      i % 2 === 1 ? (
+        <span key={i} className="num">
+          {part}
+        </span>
+      ) : (
+        part
+      )
+    )}
+  </>
+);
 
 /**
  * The share line's part of the end card's last row, or nothing. Once Share
@@ -50,7 +98,7 @@ const ShareWords = ({
 }: {
   line: ShareLine;
   canShare: boolean;
-  onShare: () => void;
+  onShare: (event: MouseEvent) => void;
   elsewhere: RefObject<HTMLButtonElement | null>;
 }) => {
   const pressed = useRef(false);
@@ -62,9 +110,11 @@ const ShareWords = ({
       el.focus({ preventScroll: true });
     }
   }, [line, canShare, elsewhere]);
-  const tap = () => {
+  // The click's own event goes up untouched: Reddit asks for the player's
+  // leave only inside a real tap.
+  const tap = (event: ReactMouseEvent<HTMLButtonElement>) => {
     pressed.current = true;
-    onShare();
+    onShare(event.nativeEvent);
   };
   if (line === 'ready') {
     if (!canShare) return null;
@@ -78,28 +128,33 @@ const ShareWords = ({
           here.current = el;
         }}
       >
-        Share this under the pinned comment
-        <span className="sr" id="end-share-how">
-          A reply, posted in your name.
-        </span>
+        Share it
       </button>
     );
   }
-  if (line === 'failed') {
+  if (isAgain(line)) {
+    // Nothing was posted, and Share can be tapped again: the preview above
+    // still prints what it would post, and ends with why it was not.
+    const again = SHARE_AGAIN[line];
+    if (!canShare) {
+      return (
+        <span className="end-share-done" role="status">
+          {again.line}
+        </span>
+      );
+    }
     return (
-      <span className="end-share-done">
-        The patch could not be reached.{' '}
-        <button
-          type="button"
-          className="btn-text"
-          onClick={tap}
-          ref={(el) => {
-            here.current = el;
-          }}
-        >
-          Try sharing again
-        </button>
-      </span>
+      <button
+        type="button"
+        className="btn-text"
+        aria-describedby="end-share-how"
+        onClick={tap}
+        ref={(el) => {
+          here.current = el;
+        }}
+      >
+        {again.tap}
+      </button>
     );
   }
   return (
@@ -143,20 +198,35 @@ export const EndCard = ({
   share,
   onShare,
   onLifeList,
+  onPrivacy,
   onLogIn,
+  notice,
 }: {
   account: Account;
   figures: Figure[];
   viewerName: string;
   tally: TallyData;
   share: ShareLine;
-  onShare: () => void;
+  onShare: (event: MouseEvent) => void;
   onLifeList: () => void;
+  onPrivacy: () => void;
   onLogIn: () => void;
+  /** A line of print about the tap that landed here (MOVED_ON), or null. */
+  notice: string | null;
 }) => {
   const lifeList = useRef<HTMLButtonElement | null>(null);
   const died = account.fate === 'died';
   const cracked = crackedWords(account);
+  const shareLine = account.shared ? 'shared' : share;
+  // Before any tap that can post, in print: the very line, and whose name
+  // it goes under (Share it, Try again, Ask again).
+  const preview =
+    !account.guest &&
+    shareTappable(shareLine) &&
+    account.canShare &&
+    account.shareText !== null
+      ? account.shareText
+      : null;
   const n = account.eaten;
   const written = (now: number, was: number | null) =>
     was === null ? (
@@ -223,6 +293,11 @@ export const EndCard = ({
             : 'Nothing eaten.'}
         </span>
       </p>
+      {notice === null ? null : (
+        <p className="end-cracked" role="status">
+          {notice}
+        </p>
+      )}
       {cracked === null ? null : <p className="end-cracked">{cracked}</p>}
       <ul className="bill">
         {account.items.map((item, i) => (
@@ -303,6 +378,21 @@ export const EndCard = ({
           )}
         </p>
       ) : null}
+      {preview === null ? null : (
+        <p className="end-share-preview" id="end-share-how">
+          <span className="end-share-quote">
+            “<PlainFigures text={preview} />”
+          </span>
+          , as <span className="signed">{viewerName}</span>, under the pinned
+          comment.
+          {isAgain(shareLine) ? (
+            <span className="end-share-again" role="status">
+              {' '}
+              {SHARE_AGAIN[shareLine].line}
+            </span>
+          ) : null}
+        </p>
+      )}
       <p className="end-more">
         {account.guest ? (
           <button type="button" className="btn-text" onClick={onLogIn}>
@@ -310,8 +400,9 @@ export const EndCard = ({
           </button>
         ) : (
           <ShareWords
-            line={account.shared ? 'shared' : share}
-            canShare={account.canShare}
+            line={shareLine}
+            // Never offered without the line it would post printed above.
+            canShare={account.canShare && account.shareText !== null}
             onShare={onShare}
             elsewhere={lifeList}
           />
@@ -326,6 +417,9 @@ export const EndCard = ({
             Your life list
           </button>
         )}
+        <button type="button" className="btn-text" onClick={onPrivacy}>
+          How your name is used
+        </button>
       </p>
       <p className="imprint">{IMPRINT}</p>
     </section>

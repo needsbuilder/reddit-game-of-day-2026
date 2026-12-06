@@ -4,7 +4,13 @@
 // (docs/devvit-notes.md); nothing here has run on Reddit yet.
 
 import { randomBytes } from 'node:crypto';
-import { EntrypointHeight, context, reddit, redis } from '@devvit/web/server';
+import {
+  EntrypointHeight,
+  context,
+  reddit,
+  redis,
+  settings,
+} from '@devvit/web/server';
 import { isT1, isT3 } from '@devvit/web/shared';
 import { createGame } from './game/index.ts';
 import type { Game } from './game/index.ts';
@@ -33,6 +39,54 @@ const store: Store = {
   zRange: async (key, start, stop, options) =>
     (await redis.zRange(key, start, stop, options)) ?? [],
   zCard: async (key) => Number((await redis.zCard(key)) ?? 0),
+  // WATCH, the plan's reads (plain reads after the watch: the watch is what
+  // makes the commit fail if a key changes), then MULTI, the writes, EXEC.
+  // Reddit's client answers EXEC with the replies of the queued commands; an
+  // EXEC refused because a watched key changed (Redis answers nil) comes back
+  // with none. UNVERIFIED on Reddit: whether that refusal comes back empty or
+  // as an error. An error that says so ("transaction failed", the go-redis
+  // wording, or EXECABORT) is read as a conflict; any other is passed on, and
+  // the caller reads back to learn whether the writes landed. The count of
+  // replies is not compared with the writes: Reddit's client drops a reply it
+  // cannot map. An early exit opens and discards the transaction, which also
+  // unwatches.
+  atomic: async (keys, plan) => {
+    const tx = await redis.watch(...keys);
+    const close = async (): Promise<void> => {
+      try {
+        await tx.multi();
+        await tx.discard();
+      } catch {
+        // The transaction is dropped with the request.
+      }
+    };
+    let writes;
+    try {
+      writes = await plan();
+    } catch (error) {
+      await close();
+      throw error;
+    }
+    if (writes === null) {
+      await close();
+      return 'skipped';
+    }
+    await tx.multi();
+    for (const write of writes) {
+      if (write.op === 'hSet') await tx.hSet(write.key, write.fieldValues);
+      else if (write.op === 'hDel') await tx.hDel(write.key, write.fields);
+      else await tx.expire(write.key, write.seconds);
+    }
+    let out: unknown;
+    try {
+      out = await tx.exec();
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '';
+      if (/transaction failed|execabort/i.test(text)) return 'conflict';
+      throw error;
+    }
+    return Array.isArray(out) && out.length > 0 ? 'applied' : 'conflict';
+  },
 };
 
 const urlOfPost = (id: string): string =>
@@ -48,6 +102,9 @@ const plain = (text: string): string =>
 
 // How far back the look for an earlier attempt's work goes.
 const LOOK_AT = 30;
+
+// How many of a pinned comment's newest replies the share check reads.
+const REPLIES_READ = 200;
 
 const port: RedditPort = {
   createPost: async (post) => {
@@ -127,6 +184,44 @@ const port: RedditPort = {
     await comment.distinguish(true);
   },
 
+  stillPinned: async (commentId) => {
+    if (!isT1(commentId)) throw new Error('not a comment id');
+    const comment = await reddit.getCommentById(commentId);
+    return comment.stickied && !comment.removed;
+  },
+
+  repliesTo: async (commentId) => {
+    if (!isT1(commentId)) throw new Error('not a comment id');
+    const parent = await reddit.getCommentById(commentId);
+    const app = await reddit.getAppUser();
+    const replies = await reddit
+      .getComments({
+        postId: parent.postId,
+        commentId,
+        depth: 1,
+        sort: 'new',
+        limit: REPLIES_READ,
+        pageSize: 100,
+      })
+      .all();
+    return replies
+      .filter((reply) => reply.parentId === commentId)
+      .map((reply) => {
+        const name = reply.authorName;
+        const author =
+          name === '' || name === '[deleted]' ? null : (name ?? null);
+        return {
+          id: reply.id,
+          author,
+          byApp:
+            author !== null &&
+            app !== undefined &&
+            author.toLowerCase() === app.username.toLowerCase(),
+          text: reply.body,
+        };
+      });
+  },
+
   replyAsUser: async (commentId, text) => {
     if (!isT1(commentId)) throw new Error('not a comment id');
     // Needs permissions.reddit.asUser: ["SUBMIT_COMMENT"] in devvit.json.
@@ -171,6 +266,14 @@ const port: RedditPort = {
   },
 
   snoovatar: async (name) => (await reddit.getSnoovatarUrl(name)) ?? null,
+
+  // Global settings come back as strings when set with `devvit settings set`
+  // (it always sends a string), with devvit.json's defaultValue filled in
+  // for one never set (@devvit/settings, getSettingsValues).
+  appSettings: async () => {
+    const all: Record<string, unknown> = await settings.getAll();
+    return { ...all };
+  },
 };
 
 /** The game, wired to this installation's Redis and Reddit. */

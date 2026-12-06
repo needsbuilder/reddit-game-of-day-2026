@@ -8,9 +8,10 @@
 //
 //   GET  /api/patch                   PatchResponse
 //   POST /api/sitting/start {guest?}  PatchResponse
-//   POST /api/eat   {species, guest?} EatResponse
-//   POST /api/call  {rule}            CallResponse
-//   POST /api/share {}                ShareResponse
+//   POST /api/eat   {species, day, flush, guest?} EatResponse
+//   POST /api/call  {rule, day, flush}            CallResponse
+//   POST /api/share {day, shown}                  ShareResponse
+//   POST /api/forget {}               ForgetResponse
 //   GET  /api/lifelist                LifeListResponse
 //   GET  /api/guide?offset=0          GuideResponse
 //   GET  /api/guide/:day              DayGuideResponse
@@ -181,11 +182,21 @@ export type SittingState = {
   /**
    * The Share button may be offered: a logged-in player with something to
    * share (a bite or a call), not shared yet, no reply of theirs being
-   * posted right now, today's pinned comment is up, and Reddit is not
-   * currently posting replies under the app's name instead of the player's
-   * (see ShareOutcome 'not-as-you'). Always false for a guest.
+   * posted right now, today's pinned comment is up and pinned, and Reddit
+   * is not currently posting replies under the app's name instead of the
+   * player's (see ShareOutcome 'not-as-you'), and sharing is switched on for
+   * this viewer (see ShareOutcome 'off'). Always false for a guest.
    */
   canShare: boolean;
+  /**
+   * The exact line Share would post, so the client can show it, with the
+   * player's name, before anything is posted. null when there is nothing to
+   * share, and always for a guest. Set whenever the player has a bite or a
+   * call, whether or not canShare holds (the switch may be off) and after
+   * they have shared (it is then what they posted, give or take a streak
+   * that has moved on).
+   */
+  shareText: string | null;
 };
 
 export type StreakState = {
@@ -252,10 +263,12 @@ export type PatchState = {
 /**
  * 'busy' and 'unavailable' are worth a retry (another request of the same
  * player is in flight; the store is having a moment). 'bad-request' is not.
- * 'share-refused': Reddit would not take the share reply (no consent to post
- * as the player, a locked or removed thread, a banned account). Nothing was
- * posted and the day's share is still unspent, but trying again at once will
- * most likely get the same answer: say so, do not loop.
+ * 'share-refused': the share could not be sent (Reddit could not be asked
+ * whether the pinned comment still stands). Nothing was posted and the day's
+ * share is still unspent, but trying again at once will most likely get the
+ * same answer: say so, do not loop. When Reddit throws on the reply itself,
+ * the server cannot tell a refusal from a lost answer, so it holds the claim
+ * ('in-flight') and the tick settles it against the thread.
  */
 export type ErrorCode =
   'bad-request' | 'busy' | 'unavailable' | 'share-refused';
@@ -267,6 +280,11 @@ export type ApiError = { ok: false; code: ErrorCode; message: string };
 
 export type PatchResponse = { ok: true; state: PatchState } | ApiError;
 
+/**
+ * 'stale' (eat, call, share): the request named a day or a flush that is not
+ * the sitting's own (the page was left open across midnight, or another tab
+ * moved on). Nothing was written; the state that comes with it is current.
+ */
 export type EatOutcome =
   | {
       verdict: 'ok';
@@ -284,7 +302,8 @@ export type EatOutcome =
         | 'dead'
         | 'called'
         | 'already-eaten'
-        | 'full';
+        | 'full'
+        | 'stale';
     };
 
 export type EatResponse =
@@ -313,7 +332,8 @@ export type CallOutcome =
         | 'cracked'
         | 'already-called'
         | 'eat-first'
-        | 'not-a-theory';
+        | 'not-a-theory'
+        | 'stale';
     }
   | { verdict: 'ruled-out'; by: LogLine | null };
 
@@ -324,9 +344,15 @@ export type CallResponse =
  * The share reply is a fixed result line the server writes from the Log
  * (patch number, bites, lived or died, points, streak): no text of the
  * player's. A refusal by Reddit is the error 'share-refused', not a verdict.
- * 'in-flight': a reply of theirs is being posted right now. 'already-shared'
- * also covers a reply that was started and never confirmed: one reply a day
- * at most, never two.
+ * 'in-flight': a reply of theirs is being posted right now, or Reddit lost
+ * its answer to this one and the game could not yet read the thread to find
+ * out whether it was made (a later tick settles it: recorded as shared if it
+ * is up under their name, given back if it is not). 'already-shared' also
+ * covers a reply that was started and never confirmed: one reply a day at
+ * most, never two.
+ * 'no-thread': today's pinned comment is not up, or not pinned (Reddit said
+ * so just now). Nothing was posted; the game pins it again within the half
+ * hour.
  * 'not-as-you': Reddit posted the reply under the app's name rather than the
  * player's (it does so until the player, or the app, may post for them), so
  * the server deleted it at once (should that fail, a later tick deletes it).
@@ -336,6 +362,13 @@ export type CallResponse =
  * not say whether this tap posted anything): hide the button and say what is
  * true either way, "Reddit would only post it under the game's name just
  * now, so nothing of yours is up. It can be shared later."
+ * 'off': sharing is not switched on for this viewer on this installation
+ * (before Reddit approves the app's user actions, a reply would be posted
+ * under the app's name for anyone but the app's developer). Nothing was
+ * posted; sitting.canShare reads false.
+ * 'stale': see EatOutcome; for a share, also a `shown` line that is not the
+ * one the server would post now. Nothing was posted; the state's
+ * sitting.shareText is the line as it stands.
  */
 export type ShareOutcome = {
   verdict:
@@ -345,7 +378,9 @@ export type ShareOutcome = {
     | 'login-required'
     | 'nothing-to-share'
     | 'no-thread'
-    | 'not-as-you';
+    | 'not-as-you'
+    | 'off'
+    | 'stale';
 };
 
 export type ShareResponse =
@@ -516,31 +551,80 @@ export const parseStartRequest = (x: unknown): StartRequest | null => {
   return guest === undefined ? null : { guest };
 };
 
-export type EatRequest = { species: number; guest: string | null };
+/**
+ * Every request that changes something names the day and, for eat and call,
+ * the flush of the sitting it was made from, so a page left open across
+ * midnight or behind another tab cannot act on a sitting it is not showing
+ * (verdict 'stale').
+ */
+export type EatRequest = {
+  species: number;
+  day: number;
+  flush: number;
+  guest: string | null;
+};
 
 /** The body of POST /api/eat. */
 export const parseEatRequest = (x: unknown): EatRequest | null => {
-  if (!isRecord(x) || !onlyKeys(x, ['species'])) return null;
-  const { species } = x;
+  if (!isRecord(x) || !onlyKeys(x, ['species', 'day', 'flush'])) return null;
+  const { species, day, flush } = x;
   const guest = guestField(x);
   if (!isSpeciesId(species) || guest === undefined) return null;
-  return { species, guest };
+  if (!isWhole(day) || day < 1 || !isWhole(flush) || flush < 1) return null;
+  return { species, day, flush, guest };
 };
 
-export type CallRequest = { rule: Rule };
+export type CallRequest = { rule: Rule; day: number; flush: number };
 
 /** The body of POST /api/call. Guests cannot call, so no token. */
 export const parseCallRequest = (x: unknown): CallRequest | null => {
-  if (!isRecord(x) || !hasExactlyKeys(x, ['rule'])) return null;
+  if (!isRecord(x) || !hasExactlyKeys(x, ['rule', 'day', 'flush'])) {
+    return null;
+  }
   const rule = parseRule(x['rule']);
-  return rule === null ? null : { rule };
+  const { day, flush } = x;
+  if (rule === null || !isWhole(day) || day < 1) return null;
+  if (!isWhole(flush) || flush < 1) return null;
+  return { rule, day, flush };
 };
 
-/** POST /api/share takes nothing: the server writes the line. */
-export type ShareRequest = Record<never, never>;
+/**
+ * POST /api/share names the day it shares and `shown`, the sitting.shareText
+ * the page printed above the button. The server writes the line itself and
+ * never posts `shown`: it only compares. A line that is not the one the
+ * server would post now (another tab ate or called since) is 'stale', with
+ * nothing asked of Reddit, so a reply never says what the player did not
+ * read before the tap.
+ */
+export type ShareRequest = { day: number; shown: string };
 
-/** The body of POST /api/share: none, or an empty object. */
+/** The longest `shown` taken: far past any line resultLine writes. */
+export const MAX_SHOWN_LENGTH = 200;
+
+/** The body of POST /api/share. */
 export const parseShareRequest = (x: unknown): ShareRequest | null => {
+  if (!isRecord(x) || !hasExactlyKeys(x, ['day', 'shown'])) return null;
+  const { day, shown } = x;
+  if (!isWhole(day) || day < 1) return null;
+  if (typeof shown !== 'string') return null;
+  if (shown.length === 0 || shown.length > MAX_SHOWN_LENGTH) return null;
+  return { day, shown };
+};
+
+/**
+ * POST /api/forget takes nothing. It takes the viewer's name and face out of
+ * every Log line and Field Guide page the store still holds (they read "a
+ * forager" from then on, the rest of today's rows included); their numbers
+ * stay. `forgot` is how many entries (Log lines and honours) were changed: 0
+ * when there was nothing left to change, and always 0 for a guest, whose
+ * practice plate stores nothing. A sitting on a later day signs the Log
+ * again.
+ */
+export type ForgetResponse =
+  { ok: true; state: PatchState; forgot: number } | ApiError;
+
+/** The body of POST /api/forget: none, or an empty object. */
+export const parseForgetRequest = (x: unknown): Record<never, never> | null => {
   if (x === undefined || x === null) return {};
   return isRecord(x) && hasExactlyKeys(x, []) ? {} : null;
 };

@@ -64,23 +64,41 @@ draw();
 if (root !== null) followCache(root);
 if (card !== null && card.date < todayUtc) askPast();
 // The live tally, tried three times in all before the card says it could
-// not be read. The Forage button works without it.
+// not be read. The Forage button works without it. One read at a time.
+let reading = false;
 const readPatch = async (): Promise<void> => {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 1500 * attempt);
-      });
+  if (reading) return;
+  reading = true;
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1500 * attempt);
+        });
+      }
+      const answer = await getPatch();
+      if (answer.ok) {
+        state = answer.state;
+        unread = false;
+        if (card !== null && card.day !== answer.state.today.day) askPast();
+        draw();
+        return;
+      }
     }
-    const answer = await getPatch();
-    if (answer.ok) {
-      state = answer.state;
-      if (card !== null && card.day !== answer.state.today.day) askPast();
+    // A card that has shown the live patch keeps it rather than say it
+    // could not be read: it is only a little behind.
+    if (state === null) {
+      unread = true;
       draw();
-      return;
     }
+  } finally {
+    reading = false;
   }
-  unread = true;
-  draw();
 };
 void readPatch();
+
+// Back from the game, another tab or the app in the background: the patch
+// has likely moved on, so the card reads it again.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void readPatch();
+});

@@ -47,6 +47,7 @@ const WRITES: readonly StoreOp[] = [
   'hDel',
   'hIncrBy',
   'zAdd',
+  'atomic',
 ];
 
 const busy = (error: unknown): boolean =>
@@ -249,8 +250,9 @@ test('a post or comment Reddit accepted and then failed to confirm is not made t
 
 // --- an action's outcome and the state beside it -----------------------------------
 
-// Bob's request has written its row and is about to read the state when
-// Ann's bite, which took the earlier seq, lands and cracks the flush.
+// Bob's request has planned its row on the Log with two theories standing
+// and is about to commit it when Ann's whole bite goes by and cracks the
+// flush. His commit then finds the Log changed and plans again on it.
 const overtaken = async (
   act: (
     world: World,
@@ -281,24 +283,11 @@ const overtaken = async (
   assert.ok(quiet >= 0);
   await writeBite(world, 1, bob, quiet);
   assert.equal(foldOf(world, 1).standing.count, 2);
-  const isRow = (op: StoreOp, key: string, detail: string): boolean =>
-    op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter;
-
-  const annGate = gated(world.store);
-  const heldAnn = annGate.hold(isRow);
-  const annEats = gameOver(world, annGate.store).eat(
-    reqOf(world, ann),
-    telling(world, sittingIn(annState).hand, 1)
-  );
-  await heldAnn.arrived;
+  const isRow = (op: StoreOp, key: string): boolean =>
+    op === 'atomic' && key === KEYS.log(1, 1);
 
   const bobGate = gated(world.store);
-  let wrote = false;
-  const heldBob = bobGate.hold((op, key, detail) => {
-    if (wrote) return true;
-    if (isRow(op, key, detail)) wrote = true;
-    return false;
-  });
+  const heldBob = bobGate.hold(isRow);
   const bobActs = act(
     world,
     gameOver(world, bobGate.store),
@@ -306,8 +295,11 @@ const overtaken = async (
     sittingIn(bobState).hand
   );
   await heldBob.arrived;
-  heldAnn.release();
-  await annEats;
+  const annAte = await world.game.eat(
+    reqOf(world, ann),
+    telling(world, sittingIn(annState).hand, 1)
+  );
+  assert.ok(annAte.eat.verdict === 'ok' && annAte.eat.cracked);
   heldBob.release();
   await bobActs;
 };
@@ -321,8 +313,9 @@ test('an eat overtaken by a crack: the outcome agrees with the state', async () 
     assert.ok(bite !== undefined && out.eat.verdict === 'ok');
     assert.equal(out.eat.pay, bite.pay);
     assert.equal(out.eat.fate, bite.fate);
-    // Ann's bite has the earlier seq: hers is the one that cracked it.
+    // Ann's bite committed first: hers is the one that cracked it.
     assert.equal(out.eat.cracked, false);
+    assert.equal(sittingIn(out.state).crackedBy, 'other');
     assert.equal(out.eat.eliminated, 0);
     assert.equal(sittingIn(out.state).flushCracked, true);
   });
@@ -332,8 +325,8 @@ test('a call overtaken by a crack: the outcome agrees with the state', async () 
   await overtaken(async (world, game, bob) => {
     const out = await game.call(reqOf(world, bob), openedOf(world, 1).rule);
     const sitting = sittingIn(out.state);
-    // The fold voids a call made after the crack: nothing was spent, nothing
-    // is paid, and the answer must say so too.
+    // Planned again on the cracked Log, the call is refused: nothing was
+    // spent, nothing is paid, and the answer says so too.
     assert.equal(sitting.called, false);
     assert.equal(sitting.callPay, 0);
     assert.equal(out.call.verdict, 'cracked');
@@ -370,29 +363,21 @@ test('a wrong call overtaken by the row that rules it out is refused, not charge
   );
   assert.ok(guess !== undefined);
 
-  const isRow = (op: StoreOp, key: string, detail: string): boolean =>
-    op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter;
-  const annGate = gated(world.store);
-  const heldAnn = annGate.hold(isRow);
-  const annEats = gameOver(world, annGate.store).eat(
-    reqOf(world, ann),
-    annBite
-  );
-  await heldAnn.arrived;
+  // Bob's call is planned with the guess standing and held at its commit;
+  // Ann's bite goes by and rules the guess out.
+  const isRow = (op: StoreOp, key: string): boolean =>
+    op === 'atomic' && key === KEYS.log(1, 1);
   const bobGate = gated(world.store);
-  let wrote = false;
-  const heldBob = bobGate.hold((op, key, detail) => {
-    if (wrote) return true;
-    if (isRow(op, key, detail)) wrote = true;
-    return false;
-  });
+  const heldBob = bobGate.hold(isRow);
   const bobCalls = gameOver(world, bobGate.store).call(
     reqOf(world, bob),
     guess
   );
   await heldBob.arrived;
-  heldAnn.release();
-  await annEats;
+  assert.equal(
+    (await world.game.eat(reqOf(world, ann), annBite)).eat.verdict,
+    'ok'
+  );
   heldBob.release();
   const out = await bobCalls;
   const sitting = sittingIn(out.state);
@@ -412,8 +397,7 @@ test('a second request of a player waits out the first, however slow', async () 
   assert.ok(one !== undefined && two !== undefined);
   const gate = gated(world.store);
   const held = gate.hold(
-    (op, key, detail) =>
-      op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter
+    (op, key) => op === 'atomic' && key === KEYS.log(1, 1)
   );
   const first = gameOver(world, gate.store).eat(reqOf(world, ann), one);
   await held.arrived;
@@ -440,8 +424,8 @@ test("a request that outlived its lock does not take another's away", async () =
   const state = (await world.game.start(reqOf(world, ann))).state;
   const [one, two] = sittingIn(state).hand;
   assert.ok(one !== undefined && two !== undefined);
-  const isRow = (op: StoreOp, key: string, detail: string): boolean =>
-    op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter;
+  const isRow = (op: StoreOp, key: string): boolean =>
+    op === 'atomic' && key === KEYS.log(1, 1);
 
   const gateOne = gated(world.store);
   const heldOne = gateOne.hold(isRow);
@@ -599,12 +583,15 @@ test('the first two requests of an installation, either side of midnight', async
 test('an old-timer on his way to a flush that closes meanwhile stays out of it', async () => {
   const world = createWorld(WEDNESDAY + 5 * MINUTE);
   await world.game.ensureToday(world.clock.now);
-  // An hour in, a tasting of the drip is due. A poll is about to add it...
+  // An hour in, a tasting of the drip is due. A poll has planned it and is
+  // about to commit it...
   world.clock.now = WEDNESDAY + HOUR;
   const gate = gated(world.store);
   const held = gate.hold(
     (op, key, detail) =>
-      op === 'hIncrBy' && key === KEYS.log(1, 1) && detail === LOG.counter
+      op === 'atomic' &&
+      key === KEYS.log(1, 1) &&
+      detail.split(',').some((field) => field.startsWith('ot'))
   );
   const slow = gameOver(world, gate.store).patch(reqOf(world, null));
   await held.arrived;

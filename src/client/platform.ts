@@ -1,5 +1,6 @@
 // Every use of @devvit/web/client lives here: the post's data, the mode the
-// page is in, expanding, navigating, toasts and the login prompt.
+// page is in, expanding, navigating, toasts, the login prompt and the
+// player's leave for the game to post for them.
 //
 // Outside Reddit (the local harness in tools/dev) there is no host frame to
 // talk to: `globalThis.devvit` may be missing, or present with a context
@@ -7,6 +8,7 @@
 // developed and screenshotted locally. Nothing here knows about the harness.
 
 import {
+  canRunAsUser,
   context,
   getWebViewMode,
   navigateTo,
@@ -84,4 +86,31 @@ export const askToLogIn = (): void => {
     return;
   }
   say('Would ask you to log in');
+};
+
+/**
+ * May the game post for this player? Reddit checks the leave it has, or asks
+ * the player for it, and answers true or false. Call it first thing in the
+ * click handler, with the click's native event and nothing awaited before
+ * it: Reddit ignores an untrusted or late event (and then we answer false).
+ *
+ * Outside Reddit there is nobody to ask, so the answer is true, as Reddit's
+ * own canRunAsUser answers on a client that reports no permission state.
+ * The one exception mirrors its first check: a page whose devvit global
+ * carries a permission state with nothing requested gets false, the way a
+ * refused leave is shown without Reddit.
+ */
+export const canPostAsYou = (event: Event): Promise<boolean> => {
+  if (!hosted()) return Promise.resolve(!refusedHere());
+  return canRunAsUser(event).catch(() => false);
+};
+
+/** A permission state on the page's devvit global that asks for nothing. */
+const refusedHere = (): boolean => {
+  const devvit: unknown = Reflect.get(globalThis, 'devvit');
+  if (typeof devvit !== 'object' || devvit === null) return false;
+  const state: unknown = Reflect.get(devvit, 'appPermissionState');
+  if (typeof state !== 'object' || state === null) return false;
+  const requested: unknown = Reflect.get(state, 'requestedScopes');
+  return Array.isArray(requested) && requested.length === 0;
 };

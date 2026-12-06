@@ -371,6 +371,12 @@ export type UserState = {
    * is read again.
    */
   caught: number;
+  /**
+   * When they last foraged, epoch ms (sat down, ate, called or shared): the
+   * record and the life list expire KEEP_DAYS after it. 0: not known (a
+   * record from before this was kept).
+   */
+  foragedAt: number;
 };
 
 export const NEW_USER: UserState = {
@@ -384,6 +390,7 @@ export const NEW_USER: UserState = {
   deathDayBefore: 0,
   sync: '',
   caught: 0,
+  foragedAt: 0,
 };
 
 const MAX_SYNC_LENGTH = 64;
@@ -409,6 +416,7 @@ export const parseUserState = (text: string | undefined): UserState => {
     sync:
       typeof sync === 'string' && sync.length <= MAX_SYNC_LENGTH ? sync : '',
     caught: whole('caught'),
+    foragedAt: whole('foragedAt'),
   };
 };
 
@@ -442,5 +450,119 @@ export const advanceUser = (
     deathDayBefore,
     sync: result.sync,
     caught: state.caught,
+    foragedAt: state.foragedAt,
   };
+};
+
+// --- the share switch ---------------------------------------------------------------
+
+/**
+ * Who may share, from the app's global settings (devvit.json
+ * settings.global): shareMode 'off' (the default), 'testers' (only the
+ * names in shareTesters, a comma-separated list, case-insensitive, with or
+ * without u/) or 'everyone'. Before Reddit approves the app's user actions,
+ * a reply asked for as the player is posted under the app's name for anyone
+ * but the app's developer, so sharing stays off until then, or is opened to
+ * named testers. Anything unreadable is 'off'.
+ */
+export type ShareSwitch =
+  | { mode: 'off' }
+  | { mode: 'testers'; testers: string[] }
+  | { mode: 'everyone' };
+
+// A select setting comes back as a list of one; a string one as itself.
+const settingText = (x: unknown): string | null => {
+  if (typeof x === 'string') return x;
+  if (Array.isArray(x) && x.length === 1 && typeof x[0] === 'string') {
+    return x[0];
+  }
+  return null;
+};
+
+/** A Reddit name as names are compared: no "u/", lower case. */
+export const nameKey = (name: string): string =>
+  name
+    .trim()
+    .replace(/^\/?u\//i, '')
+    .toLowerCase();
+
+export const parseShareSwitch = (
+  settings: Record<string, unknown>
+): ShareSwitch => {
+  const mode = settingText(settings['shareMode'])?.trim().toLowerCase();
+  if (mode === 'everyone') return { mode: 'everyone' };
+  if (mode !== 'testers') return { mode: 'off' };
+  const list = settingText(settings['shareTesters']) ?? '';
+  const testers = list
+    .split(/[\s,]+/)
+    .map(nameKey)
+    .filter((name) => /^[a-z0-9_-]{1,32}$/.test(name));
+  return { mode: 'testers', testers };
+};
+
+/** May this player share, by the switch? */
+export const shareSwitchedOn = (sw: ShareSwitch, name: string): boolean =>
+  sw.mode === 'everyone' ||
+  (sw.mode === 'testers' && sw.testers.includes(nameKey(name)));
+
+// --- strays and unsure shares --------------------------------------------------------
+
+/**
+ * A stray (KEYS.strays): a reply under the app's name that would not delete.
+ * `since` when it was found, `tries` how many deletes failed, `next` when
+ * the tick tries again, `told` the UTC date (YYYY-MM-DD) it was last logged
+ * loudly as having outlived a day ('' never).
+ */
+export type StrayRecord = {
+  since: number;
+  tries: number;
+  next: number;
+  told: string;
+};
+
+/** A stray's record. One written before records were kept (a bare count) reads as new. */
+export const parseStrayRecord = (
+  text: string | undefined,
+  now: number
+): StrayRecord => {
+  const x = parseJson(text);
+  if (isRecord(x)) {
+    const { since, tries, next, told } = x;
+    if (
+      isWhole(since) &&
+      isWhole(tries) &&
+      isWhole(next) &&
+      typeof told === 'string' &&
+      told.length <= 10
+    ) {
+      return { since, tries, next, told };
+    }
+  }
+  return { since: now, tries: 0, next: now, told: '' };
+};
+
+/**
+ * A share whose answer Reddit lost, waiting for the tick to find out what
+ * became of it (KEYS.unsure). The text is the exact line that was sent.
+ */
+export type UnsureShare = {
+  thread: string;
+  text: string;
+  name: string;
+  at: number;
+};
+
+export const parseUnsureShare = (
+  text: string | undefined
+): UnsureShare | null => {
+  const x = parseJson(text);
+  if (!isRecord(x) || !hasExactlyKeys(x, ['thread', 'text', 'name', 'at'])) {
+    return null;
+  }
+  const { thread, name, at } = x;
+  const line = x['text'];
+  if (typeof thread !== 'string' || !thread.startsWith('t1_')) return null;
+  if (typeof line !== 'string' || line.length > 500) return null;
+  if (!isLabel(name) || !isWhole(at)) return null;
+  return { thread, text: line, name, at };
 };

@@ -13,8 +13,12 @@
 //   Drawn from the tier's theory set with a stream keyed by the salt. Two
 //   constraints, recomputed from earlier picks rather than stored:
 //     - flush n does not use the same pair of traits as flush n-1 of the same
-//       day, and does not repeat a rule the day has already used (while the
-//       tier has unused rules);
+//       day, and does not repeat a rule the day has already used in its
+//       current round. A round ends, and the next flush starts a new one
+//       with every rule of the tier back in play, when fewer than
+//       MIN_ROUND_POOL of the tier's rules are left unused in it: so a busy
+//       day never opens a flush with only a handful of theories left (a flush
+//       that opened with one would be cracked before anyone ate);
 //     - flush 1 does not repeat the previous day's flush 1 rule.
 //   Anyone can apply these to the field-guide pages already published, so the
 //   rules they exclude are known to everybody before the first tasting. They
@@ -158,7 +162,19 @@ const checkKey = (key: FlushKey): void => {
 
 // --- the hidden rule ----------------------------------------------------------
 
-type RulePick = { index: number; barred: readonly number[] };
+/**
+ * The share of a tier's rules that must still be unused in a day's round for
+ * the round to go on (see the top of this file). Three quarters: what is
+ * barred is then never more than a quarter of the tier (33 of tier 3's 134),
+ * and the seed search lands in SEED_BAND as readily as on a quiet day. With
+ * half, a third of the flushes past the fiftieth found no seeds in the band
+ * (measured over 200-flush days; rounds.test.ts keeps the check).
+ */
+export const MIN_ROUND_POOL = 0.75;
+
+// `round`: which of the day's rounds the pick belongs to (see the top of
+// this file). Rules repeat only across rounds.
+type RulePick = { index: number; barred: readonly number[]; round: number };
 
 // Per (salt, launch, day): the pick of each flush so far, flush 1 first.
 const RULE_MEMO = new Map<string, RulePick[]>();
@@ -187,6 +203,8 @@ const rulePicks = (
     const all = theorySet(tier).theories.map((_, index) => index);
     const repeats = new Set<number>();
     let pairTaken: readonly number[] = [];
+    const previousPick = list[flush - 2];
+    let round = previousPick?.round ?? 1;
 
     if (flush === 1) {
       // Only when yesterday opened on the same tier: across a tier change the
@@ -198,13 +216,14 @@ const rulePicks = (
       }
     } else {
       list.forEach((pick, i) => {
-        if (flushTier(launch, day, i + 1) === tier) repeats.add(pick.index);
+        if (pick.round === round && flushTier(launch, day, i + 1) === tier) {
+          repeats.add(pick.index);
+        }
       });
-      const previous = list[flush - 2];
-      if (previous !== undefined) {
+      if (previousPick !== undefined) {
         const before = theoryAt(
           flushTier(launch, day, flush - 1),
-          previous.index
+          previousPick.index
         ).rule;
         pairTaken = all.filter((index) =>
           sameTraitPair(theoryAt(tier, index).rule, before)
@@ -213,13 +232,18 @@ const rulePicks = (
     }
 
     const fresh = all.filter((index) => !pairTaken.includes(index));
-    const unused = fresh.filter((index) => !repeats.has(index));
-    // A day can outlast its tier (more flushes than rules); then repeats are
-    // allowed again, but never straight after the same pair of traits.
-    const pool = unused.length > 0 ? unused : fresh.length > 0 ? fresh : all;
+    let unused = fresh.filter((index) => !repeats.has(index));
+    // A busy day uses up its round: a new one begins with every rule back in
+    // play, but never straight after the same pair of traits.
+    if (flush > 1 && unused.length < all.length * MIN_ROUND_POOL) {
+      round += 1;
+      unused = fresh;
+    }
+    const pool = unused.length > 0 ? unused : all;
     list.push({
       index: pickOne(keyedRng(salt, 'rule', day, flush), pool),
       barred: all.filter((index) => !pool.includes(index)),
+      round,
     });
   }
   if (RULE_MEMO.size >= MEMO_LIMIT) RULE_MEMO.clear();

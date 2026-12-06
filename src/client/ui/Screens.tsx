@@ -1,6 +1,7 @@
 // The screens around the sitting, in the same hands: the field-guide page of
-// a cracked flush, loading, retry, a past day, the life list and the
-// subreddit's Field Guide.
+// a cracked flush, loading, retry, a past day, the life list (with taking
+// one's name out of the Log), the subreddit's Field Guide and the note on
+// how a forager's name is used.
 
 import type { ReactNode } from 'react';
 import type {
@@ -237,7 +238,130 @@ export const PastDay = ({
   </section>
 );
 
-export const LifeList = ({ rows }: { rows: LifeListRow[] | null }) => (
+/**
+ * Taking one's name out of the Log, from the life list: a plain link, then
+ * one line asking, then what was done, in print.
+ */
+export type ForgetLine =
+  | { kind: 'link' }
+  | { kind: 'asking' }
+  | { kind: 'taking' }
+  | { kind: 'done'; forgot: number }
+  | { kind: 'failed' };
+
+const AFTER_FORGET =
+  'Forage again and the Log carries your name from that sitting on.';
+
+const ForgetWords = ({
+  line,
+  onAsk,
+  onForget,
+  onLeave,
+  onPrivacy,
+}: {
+  line: ForgetLine;
+  onAsk: () => void;
+  onForget: () => void;
+  onLeave: () => void;
+  onPrivacy: () => void;
+}) => {
+  const privacy = (
+    <button type="button" className="btn-text" onClick={onPrivacy}>
+      How your name is used
+    </button>
+  );
+  switch (line.kind) {
+    case 'link':
+      return (
+        <p className="list-more">
+          <button
+            type="button"
+            className="btn-text"
+            data-focus="line"
+            onClick={onAsk}
+          >
+            Take my name out of the Log
+          </button>
+          {privacy}
+        </p>
+      );
+    case 'asking':
+      return (
+        <div className="list-ask" role="group" aria-labelledby="forget-ask">
+          <p className="list-ask-line" id="forget-ask">
+            Strike your name and face from every Log line and page the patch
+            still keeps? Your numbers stay, under “a forager”.
+          </p>
+          <p className="list-more">
+            <button
+              type="button"
+              className="btn-text"
+              data-focus="line"
+              onClick={onForget}
+            >
+              Strike it out
+            </button>
+            <button type="button" className="btn-text" onClick={onLeave}>
+              Leave it
+            </button>
+          </p>
+        </div>
+      );
+    case 'taking':
+      return (
+        <p className="list-told" role="status" tabIndex={-1} data-focus="line">
+          Striking it out.
+        </p>
+      );
+    case 'done':
+      return (
+        <>
+          <p
+            className="list-told"
+            role="status"
+            tabIndex={-1}
+            data-focus="line"
+          >
+            {line.forgot === 0
+              ? 'Done. Your name was in nothing the patch still keeps.'
+              : `Done. Your name is struck from ${count(line.forgot)} ${plural(line.forgot, 'entry', 'entries')}; ${line.forgot === 1 ? 'it reads' : 'they read'} “a forager” now.`}{' '}
+            {AFTER_FORGET}
+          </p>
+          <p className="list-more">{privacy}</p>
+        </>
+      );
+    case 'failed':
+      return (
+        <p className="list-told" role="status">
+          The patch could not be reached, so nothing was struck.{' '}
+          <button
+            type="button"
+            className="btn-text"
+            data-focus="line"
+            onClick={onForget}
+          >
+            Try again
+          </button>
+        </p>
+      );
+  }
+};
+
+export const LifeList = ({
+  rows,
+  forget,
+  onAsk,
+  onForget,
+  onLeave,
+  onPrivacy,
+}: {
+  rows: LifeListRow[] | null;
+  forget: ForgetLine;
+  onAsk: () => void;
+  onForget: () => void;
+  onLeave: () => void;
+  onPrivacy: () => void;
+}) => (
   <section className="list" aria-labelledby="list-title">
     <header className="list-head">
       <FocusHeading className="list-title">Your life list</FocusHeading>
@@ -267,6 +391,63 @@ export const LifeList = ({ rows }: { rows: LifeListRow[] | null }) => (
         <li className="list-end">More will be entered as you eat.</li>
       )}
     </ol>
+    {rows === null ? null : (
+      <ForgetWords
+        line={forget}
+        onAsk={onAsk}
+        onForget={onForget}
+        onLeave={onLeave}
+        onPrivacy={onPrivacy}
+      />
+    )}
+  </section>
+);
+
+/**
+ * How a forager's name is used, in print: what is kept, where it shows, for
+ * how long, how to take it out, and what never happens. PRIVACY.md at the
+ * repository's root says the same for the app's listing.
+ */
+export const PrivacyNote = () => (
+  <section className="list" aria-labelledby="list-title">
+    <header className="list-head">
+      <FocusHeading className="list-title">How your name is used</FocusHeading>
+      <p className="list-sub">What the patch keeps of a forager, plainly.</p>
+    </header>
+    <div className="note">
+      <p className="note-para">
+        <span className="note-lead">What is kept.</span> When you forage, the
+        game keeps your Reddit user id, your username, the address of your
+        avatar, and your bites, calls and points.
+      </p>
+      <p className="note-para">
+        <span className="note-lead">Where it shows.</span> Your name and avatar
+        stand beside your entries in the Log, on today’s board and in the
+        honours of the Field Guide, for anyone who opens the game here.
+      </p>
+      <p className="note-para">
+        <span className="note-lead">For how long.</span> Thirty days from the
+        last day you foraged. After that the Field Guide keeps the deed and
+        drops the name.
+      </p>
+      <p className="note-para">
+        <span className="note-lead">Taking it out.</span> “Take my name out of
+        the Log”, under your life list, takes your name and face out of
+        everything still kept, at once; your numbers stay, under “a forager”.
+        Deleting your Reddit account removes it all within thirty days.
+      </p>
+      <p className="note-para">
+        <span className="note-lead">What never happens.</span> Nothing is sent
+        anywhere outside Reddit. A guest’s practice plate stores nothing at all.
+      </p>
+      <p className="note-para">
+        <span className="note-lead">What the Log holds.</span> No words a
+        forager typed: names and avatars are Reddit’s own, and can be reported
+        on Reddit; calls are made from the printed words. Share posts one reply
+        in your name, and only when you tap it; you can delete it on Reddit like
+        any comment.
+      </p>
+    </div>
   </section>
 );
 

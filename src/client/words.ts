@@ -197,7 +197,14 @@ export const colourOf = (id: number): string => valueOf(id, 1);
 // --- people ------------------------------------------------------------------
 
 /** How a forager is named: old-timers plainly, everybody else as u/name. */
+/**
+ * How a forager who took their name out of the Log is signed. The server
+ * writes exactly this in place of the name (src/server/game/keys.ts,
+ * FORAGER); no Reddit name has a space in it, so it is never taken for one.
+ */
+export const FORAGER = 'a forager';
+
 export const nameOf = (who: Pick<Who, 'name' | 'oldTimer'>): string =>
-  who.oldTimer === true || who.name.startsWith('u/')
+  who.oldTimer === true || who.name.startsWith('u/') || who.name === FORAGER
     ? who.name
     : `u/${who.name}`;

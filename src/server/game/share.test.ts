@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { FAKE_APP_NAME } from '../reddit.fake.ts';
 import type { ViewerId } from '../reddit.ts';
 import { AS_APP_COOLDOWN_MS, KEYS, SIT } from './keys.ts';
+import { parseStrayRecord } from './records.ts';
 import { postedAsViewer } from './share.ts';
 import {
   HOUR,
@@ -134,24 +135,32 @@ test('a reply under the app name that will not delete is recorded and the tick d
   // Still up, and on the list; said loudly.
   const stray = replies(world)[0];
   assert.ok(stray !== undefined);
-  assert.deepEqual(store.peekHash(KEYS.strays), { [stray.id]: '0' });
+  assert.deepEqual(Object.keys(store.peekHash(KEYS.strays)), [stray.id]);
+  assert.equal(
+    parseStrayRecord(store.peekHash(KEYS.strays)[stray.id], 0).tries,
+    2
+  );
   assert.ok(world.logs.some((line) => line.includes('STILL UP')));
   // The share is given back all the same.
   assert.equal(store.peekHash(KEYS.sittings(1))[SIT.share(ann.uid)], undefined);
 
-  // A tick that cannot delete it counts the try; the next one deletes it.
+  // A tick that cannot delete it counts the try and waits longer; a later
+  // one deletes it.
   reddit.failNext('deleteComment');
   world.clock.now += 30 * MINUTE;
   await game.ensureToday(world.clock.now);
-  assert.deepEqual(store.peekHash(KEYS.strays), { [stray.id]: '1' });
-  world.clock.now += 30 * MINUTE;
+  assert.equal(
+    parseStrayRecord(store.peekHash(KEYS.strays)[stray.id], 0).tries,
+    3
+  );
+  world.clock.now += 2 * HOUR;
   await game.ensureToday(world.clock.now);
   assert.deepEqual(replies(world), []);
   assert.deepEqual(reddit.deleted, [stray.id]);
   assert.deepEqual(store.peekHash(KEYS.strays), {});
 });
 
-test('a stray that never deletes is given up on, loudly, after a day of ticks', async () => {
+test('a stray that never deletes is never given up on', async () => {
   const world = await ready('ann');
   const { game, reddit, store } = world;
   reddit.setRepliesAsApp(true);
@@ -160,11 +169,9 @@ test('a stray that never deletes is given up on, loudly, after a day of ticks', 
   for (let tick = 1; tick <= 48; tick++) {
     world.clock.now += 30 * MINUTE;
     await game.ensureToday(world.clock.now);
-    if (tick < 48)
-      assert.equal(Object.keys(store.peekHash(KEYS.strays)).length, 1);
+    assert.equal(Object.keys(store.peekHash(KEYS.strays)).length, 1);
   }
-  assert.deepEqual(store.peekHash(KEYS.strays), {});
-  assert.ok(world.logs.some((line) => line.includes('GAVE UP DELETING')));
+  assert.ok(world.logs.some((line) => line.includes('HAS BEEN UP SINCE')));
 });
 
 test('a stray deleted by other means is dropped from the list', async () => {
@@ -191,8 +198,12 @@ test('a share that throws on the way to Reddit is not mistaken for one under the
   const world = await ready('ann');
   const { game, reddit } = world;
   reddit.acceptThenFail('replyAsUser');
-  await assert.rejects(game.share(reqOf(world, player('ann'))));
-  // The reply may well be up: no cooldown, nothing deleted.
+  // The thread shows the player's reply: it is theirs, and recorded.
+  assert.equal(
+    (await game.share(reqOf(world, player('ann')))).share.verdict,
+    'ok'
+  );
+  // No cooldown, nothing deleted.
   assert.equal(await world.store.get(KEYS.asApp), undefined);
   assert.deepEqual(reddit.deleted, []);
 });

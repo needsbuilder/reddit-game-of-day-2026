@@ -10,7 +10,7 @@ import { ruleKills } from '../../shared/rules.ts';
 import { dealHand } from '../engine/index.ts';
 import { GameError } from './errors.ts';
 import { DAY, KEYS, LOG, PAGES, SIT } from './keys.ts';
-import { parseSittingRecord } from './records.ts';
+import { parsePageRecord, parseSittingRecord } from './records.ts';
 import {
   HOUR,
   MINUTE,
@@ -120,7 +120,7 @@ test('two eats of the same mushroom: the lock turns one away', async () => {
   assert.equal(rowsOf(world, 1).length, 1);
 });
 
-test('two eats of the same mushroom past the lock: the fold counts one', async () => {
+test('two eats of the same mushroom past the lock: one row, the other refused at its commit', async () => {
   const world = createWorld(WEDNESDAY + 5 * MINUTE);
   await world.game.ensureToday(world.clock.now);
   const ann = player('ann');
@@ -130,11 +130,10 @@ test('two eats of the same mushroom past the lock: the fold counts one', async (
   const gate = gated(world.store);
   const slow = gameOver(world, gate.store);
 
-  // The slow eat has passed every check, taken its seq, and is about to
-  // write its row.
+  // The slow eat has passed every check, planned its row on the Log as it
+  // stood, and is about to commit it.
   const held = gate.hold(
-    (op, key, detail) =>
-      op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter
+    (op, key) => op === 'atomic' && key === KEYS.log(1, 1)
   );
   const first = slow.eat(reqOf(world, ann), species);
   await held.arrived;
@@ -148,16 +147,15 @@ test('two eats of the same mushroom past the lock: the fold counts one', async (
 
   held.release();
   const late = await first;
-  assert.equal(late.eat.verdict, 'ok');
+  // Its commit finds the Log changed, plans again on the new Log, and is
+  // refused there: the mushroom is eaten.
+  assert.equal(late.eat.verdict, 'already-eaten');
 
-  // Two rows, one bite: the earlier seq stands and the other is voided.
+  // One row, one bite, nothing voided.
   const rows = rowsOf(world, 1);
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 1);
   const fold = foldOf(world, 1);
-  assert.deepEqual(
-    fold.steps.slice(-2).map((step) => step.voided),
-    [false, true]
-  );
+  assert.ok(fold.steps.every((step) => !step.voided));
   const now = (await world.game.patch(reqOf(world, ann))).state;
   const sitting = sittingIn(now);
   assert.equal(sitting.bites.length, 1);
@@ -170,7 +168,7 @@ test('two eats of the same mushroom past the lock: the fold counts one', async (
   assert.equal(now.streak?.points, sitting.banked);
 });
 
-test("two players' bites that both crack close the flush once", async () => {
+test("two players' bites that would both crack: exactly one cracks it, once", async () => {
   const world = createWorld(MONDAY + 5 * MINUTE);
   await world.game.ensureToday(world.clock.now);
   await grindTo(world, 1, 2);
@@ -186,10 +184,9 @@ test("two players' bites that both crack close the flush once", async () => {
   const gate = gated(world.store);
   const slow = gameOver(world, gate.store);
   // Ann's bite is judged against two standing theories and is about to be
-  // written when Bob's whole request goes by.
+  // committed when Bob's whole request goes by.
   const held = gate.hold(
-    (op, key, detail) =>
-      op === 'hSet' && key === KEYS.log(1, 1) && detail !== LOG.counter
+    (op, key) => op === 'atomic' && key === KEYS.log(1, 1)
   );
   const first = slow.eat(reqOf(world, ann), annBite);
   await held.arrived;
@@ -203,10 +200,12 @@ test("two players' bites that both crack close the flush once", async () => {
   world.clock.now += 1000;
   held.release();
   const late = await first;
-  // By her own reckoning Ann's bite cracked it too, and it has the earlier
-  // seq. It lands on a flush that is already closed.
-  assert.ok(late.eat.verdict === 'ok' && late.eat.cracked);
+  // Her commit finds Bob's row there: planned again, her bite lands after
+  // the crack, with the later seq. She ate it, and did not crack it.
+  assert.ok(late.eat.verdict === 'ok' && !late.eat.cracked);
   assert.equal(late.state.flush.flush, 2);
+  assert.equal(sittingIn(late.state).crackedBy, 'other');
+  assert.equal(sittingIn(second.state).crackedBy, 'you');
 
   const meta = world.store.peekHash(KEYS.day(1));
   const pages = world.store.peekHash(KEYS.pages(1));
@@ -216,13 +215,24 @@ test("two players' bites that both crack close the flush once", async () => {
   assert.equal(pages[PAGES.flush(2)], undefined);
   assert.equal(world.store.peekZset(KEYS.guide).length, 1);
 
-  // Both bites stand in the Log, and both players keep what they ate.
+  // Both bites stand in the Log, Bob's first, and both players keep what
+  // they ate. The fold, the stored page and both players agree on who
+  // cracked it.
   const fold = foldOf(world, 1);
   assert.ok(fold.cracked);
   assert.deepEqual(
     fold.steps.slice(-2).map((step) => step.voided),
     [false, false]
   );
+  const [bobRow, annRow] = fold.entries.slice(-2);
+  assert.equal(bobRow?.who.uid, bob.uid);
+  assert.equal(annRow?.who.uid, ann.uid);
+  assert.equal(fold.crackedAt?.seq, bobRow?.seq);
+  const stored = parsePageRecord(page);
+  assert.ok(stored !== null);
+  const cracker = fold.entries.find((e) => e.seq === fold.crackedAt?.seq);
+  assert.equal(cracker?.who.uid, bob.uid);
+  assert.ok(stored.tastings === fold.crackedAt?.tastings);
   for (const who of [ann, bob]) {
     const state = (await world.game.patch(reqOf(world, who))).state;
     assert.equal(sittingIn(state).bites.length, 1);
@@ -253,6 +263,15 @@ test('two bites that crack, started together', async () => {
   ]);
   assert.equal(a.eat.verdict, 'ok');
   assert.equal(b.eat.verdict, 'ok');
+  // Exactly one of them cracked it, and each is told the same story.
+  const crackers = [a, b].filter(
+    (out) => out.eat.verdict === 'ok' && out.eat.cracked
+  );
+  assert.equal(crackers.length, 1);
+  assert.deepEqual([a, b].map((out) => sittingIn(out.state).crackedBy).sort(), [
+    'other',
+    'you',
+  ]);
   assert.equal(a.state.flush.flush, 2);
   assert.equal(b.state.flush.flush, 2);
   assert.deepEqual(a.state.pages, b.state.pages);
@@ -320,7 +339,9 @@ test('two requests apply the same old-timer tasting once', async () => {
   const slow = gameOver(world, gate.store);
   const held = gate.hold(
     (op, key, detail) =>
-      op === 'hSetNX' && key === KEYS.log(1, 1) && detail === LOG.oldTimer(1)
+      op === 'atomic' &&
+      key === KEYS.log(1, 1) &&
+      detail.split(',').includes(LOG.oldTimer(1))
   );
   const first = slow.patch(reqOf(world, null));
   await held.arrived;

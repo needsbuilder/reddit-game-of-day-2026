@@ -51,6 +51,12 @@ const PAST_MIDNIGHT = 10 * 3_600_000;
 
 type Shot = { name: string; sizes: Size[]; run: (p: Page, who: string) => Promise<void> };
 
+/**
+ * A page's own POST bodies, changed on the way out (the shot of a page that
+ * shows a sitting the patch has moved on from). null sends it as it was.
+ */
+const rewrites = new WeakMap<Page, (url: string, body: unknown) => object | null>();
+
 let errors = 0;
 
 /** The seeded avatars (tools/dev/serve.ts). */
@@ -179,7 +185,7 @@ const wrongCall = async (p: Page): Promise<void> => {
       });
       const data: unknown = await res.json();
       return typeof data === 'object' && data !== null && 'call' in data ? data.call : null;
-    }, JSON.stringify({ rule }));
+    }, JSON.stringify({ rule, day: state.today.day, flush: state.sitting?.flush ?? state.flush.flush }));
     if (isRecord(verdict) && verdict['verdict'] === 'ok') {
       await reload(p);
       return;
@@ -435,8 +441,183 @@ const SHOTS: Shot[] = [
     sizes: [PHONE, [360, 640], [900, 640]],
     run: async (p) => {
       await screen(p, 'end');
-      await click(p, 'Share this under the pinned comment');
+      await click(p, 'Share it');
       await waitText(p, 'nothing of yours is up', 8000);
+    },
+  },
+  {
+    // Before the tap: the very line Share would post, and whose name it
+    // goes out under, in print.
+    name: 'share-preview',
+    sizes: MAIN,
+    run: async (p) => {
+      await screen(p, 'end');
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      await waitText(p, 'under the pinned comment.', 5000);
+    },
+  },
+  {
+    // Sharing is switched off for this viewer: no Share, no line to post.
+    name: 'share-hidden',
+    sizes: [PHONE],
+    run: async (p) => {
+      await screen(p, 'end');
+      await sleep(300);
+      if ((await p.$('.end-share-preview')) !== null) throw new Error('the share line is shown while sharing is off');
+      if ((await p.$('button::-p-text(Share this)')) !== null) throw new Error('Share is offered while sharing is off');
+    },
+  },
+  {
+    // Switched off between the page's read and the tap: the server says
+    // 'off' and nothing is posted.
+    name: 'share-off',
+    sizes: [PHONE, [360, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      await json('/__dev/share-mode?mode=off');
+      await click(p, 'Share it');
+      await waitText(p, 'Sharing is not open here yet', 8000);
+    },
+  },
+  {
+    // Reddit has not given the game leave to post for the player: nothing
+    // is sent at all.
+    name: 'share-no-consent',
+    sizes: [PHONE, [360, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      // What Reddit's own check reads first: a permission state that asks
+      // for nothing (src/client/platform.ts answers false outside Reddit).
+      await p.evaluate(() => {
+        const devvit: unknown = Reflect.get(globalThis, 'devvit');
+        if (typeof devvit === 'object' && devvit !== null) {
+          Reflect.set(devvit, 'appPermissionState', { requestedScopes: [], grantedScopes: [], consentStatus: 0 });
+        }
+      });
+      const shares: string[] = [];
+      p.on('request', (r) => {
+        if (r.url().includes('/api/share')) shares.push(r.url());
+      });
+      await click(p, 'Share it');
+      await waitText(p, 'has not given the game leave', 5000);
+      if (shares.length > 0) throw new Error('a share was sent without leave');
+      // Asking again is a tap of its own, with the line still in print.
+      await p.waitForSelector('button::-p-text(Ask again)', { timeout: 5000 });
+      if ((await p.$('.end-share-preview')) === null) throw new Error('Ask again is offered without the line it would post');
+    },
+  },
+  {
+    // The share could not reach the patch: Try again posts, so the
+    // line and the name stay in print above it.
+    name: 'share-failed',
+    sizes: [PHONE, [360, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      await json('/__dev/fail?n=1');
+      await click(p, 'Share it');
+      await p.waitForSelector('button::-p-text(Try again)', { timeout: 12000 });
+      if ((await p.$('.end-share-preview')) === null) throw new Error('Try again is offered without the line it would post');
+    },
+  },
+  {
+    // Another window ate again after this page printed its line: the server
+    // refuses the old line ('stale', nothing posted) and the account lands
+    // again with the line as it stands.
+    name: 'stale-share-line',
+    sizes: [PHONE],
+    run: async (p) => {
+      await screen(p, 'end');
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      rewrites.set(p, (url, body) => {
+        if (!url.endsWith('/api/share') || !isRecord(body)) return null;
+        return { ...body, shown: 'Patch No. 7: ate 9 and lived, 45 points. Streak: 1 day.' };
+      });
+      await click(p, 'Share it');
+      await waitText(p, 'The patch had moved on', 8000);
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      const posted = await json('/__dev/state');
+      if (isRecord(posted) && Array.isArray(posted['replies']) && posted['replies'].length > 0) {
+        throw new Error('a share was posted from a line the server no longer writes');
+      }
+    },
+  },
+  {
+    // The account left open over midnight, then Share: the server refuses
+    // the old day ('stale', nothing posted) and the page lands on what a
+    // first visit to the (now earlier) post sees.
+    name: 'stale-share',
+    sizes: [PHONE, [360, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await p.waitForSelector('.end-share-preview', { timeout: 5000 });
+      await json(`/__dev/clock?advance=${PAST_MIDNIGHT}`);
+      await click(p, 'Share it');
+      await screen(p, 'past', 12000);
+      await p.waitForSelector('.past-page', { timeout: 8000 });
+      const posted = await json('/__dev/state');
+      if (isRecord(posted) && Array.isArray(posted['replies']) && posted['replies'].length > 0) {
+        throw new Error('a stale share was posted');
+      }
+    },
+  },
+  {
+    // A sitting another tab moved on from: the eat is refused as stale and
+    // the page lands where the sitting now stands, saying why.
+    name: 'stale-eat',
+    sizes: [PHONE],
+    run: async (p) => {
+      await toPlate(p);
+      await p.click(figButton(await pickFig(p, 'safe')));
+      // The page's own eat names a flush the patch has moved on from.
+      rewrites.set(p, (url, body) => {
+        if (!url.endsWith('/api/eat') || !isRecord(body)) return null;
+        return { ...body, flush: Number(body['flush']) + 1 };
+      });
+      await click(p, 'Eat it');
+      await screen(p, 'plate', 12000);
+      await waitText(p, 'The patch had moved on', 8000);
+    },
+  },
+  {
+    // The life list's plain link, then the one line that asks.
+    name: 'forget-ask',
+    sizes: [PHONE, [360, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await click(p, 'Your life list');
+      await p.waitForSelector('.life');
+      await click(p, 'Take my name out of the Log');
+      await waitText(p, 'Strike your name and face', 5000);
+    },
+  },
+  {
+    // ...and what was done, in print; the Log signs "a forager" after.
+    name: 'forget-done',
+    sizes: [PHONE, [900, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await click(p, 'Your life list');
+      await p.waitForSelector('.life');
+      await click(p, 'Take my name out of the Log');
+      await click(p, 'Strike it out');
+      await waitText(p, 'Done.', 8000);
+      const state = await stateOf(p);
+      const mine = linesOf(state.flush).filter((l) => !('oldTimer' in l.who) && l.who.name === 'bramblewick');
+      if (mine.length > 0) throw new Error('the Log still signs the forgotten name');
+    },
+  },
+  {
+    // How a forager's name is used, from the end card's footer.
+    name: 'privacy',
+    sizes: [PHONE, [360, 640], [900, 640]],
+    run: async (p) => {
+      await screen(p, 'end');
+      await click(p, 'How your name is used');
+      await screen(p, 'privacy');
+      await waitText(p, 'Nothing is sent anywhere outside Reddit', 5000);
     },
   },
   {
@@ -592,6 +773,16 @@ const START: Record<string, { path: string; as: string | null; before?: string; 
   'guest-end': { path: '/game.html', as: 'guest' },
   'midnight-guest': { path: '/game.html', as: 'guest' },
   'share-not-as-you': { path: '/game.html', as: 'bramblewick', before: '/__dev/share-as-app?on=1' },
+  'share-preview': { path: '/game.html', as: 'bramblewick' },
+  'share-hidden': { path: '/game.html', as: 'bramblewick', before: '/__dev/share-mode?mode=off' },
+  'share-off': { path: '/game.html', as: 'bramblewick' },
+  'share-no-consent': { path: '/game.html', as: 'bramblewick' },
+  'stale-share': { path: '/game.html', as: 'bramblewick' },
+  'share-failed': { path: '/game.html', as: 'bramblewick', expect: /\/api\/share/ },
+  'stale-share-line': { path: '/game.html', as: 'bramblewick' },
+  'forget-ask': { path: '/game.html', as: 'bramblewick' },
+  'forget-done': { path: '/game.html', as: 'bramblewick' },
+  privacy: { path: '/game.html', as: 'bramblewick' },
   // A fresh flush (the third, wide open), so the wrong call cannot crack it.
   'wrong-call': { path: '/game.html', as: null, before: '/__dev/crack' },
   'long-name': { path: '/game.html', as: 'Mandatory_Wombat_888' },
@@ -701,7 +892,17 @@ const shoot = async (browser: Browser, shot: Shot, [w, h]: Size): Promise<void> 
   page.on('request', (request) => {
     const avatar = AVATAR.exec(request.url());
     if (avatar === null) {
-      void request.continue();
+      const rewrite = rewrites.get(page);
+      const text = request.postData();
+      let changed: object | null = null;
+      if (rewrite !== undefined && text !== undefined) {
+        try {
+          changed = rewrite(request.url(), JSON.parse(text));
+        } catch {
+          changed = null;
+        }
+      }
+      void request.continue(changed === null ? {} : { postData: JSON.stringify(changed) });
       return;
     }
     void fetch(`${BASE}/__dev/avatar/${avatar[1]}.svg`)
@@ -729,6 +930,7 @@ const shoot = async (browser: Browser, shot: Shot, [w, h]: Size): Promise<void> 
   await json('/__dev/slow?ms=0');
   await json('/__dev/fail?n=0');
   await json('/__dev/share-as-app?on=0');
+  await json('/__dev/share-mode?mode=everyone');
 };
 
 const browser = await puppeteer.launch({

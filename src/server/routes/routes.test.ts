@@ -43,10 +43,11 @@ test('every /api route answers an outage with 503 and a code to retry on', async
     ['GET', '/patch?guest=1.1.'],
     ['POST', '/sitting/start'],
     ['POST', '/sitting/start', '{"guest":"1.1."}'],
-    ['POST', '/eat', '{"species":3}'],
-    ['POST', '/call', JSON.stringify({ rule })],
-    ['POST', '/share', '{}'],
-    ['POST', '/share'],
+    ['POST', '/eat', '{"species":3,"day":1,"flush":1}'],
+    ['POST', '/call', JSON.stringify({ rule, day: 1, flush: 1 })],
+    ['POST', '/share', '{"day":1,"shown":"Patch No. 1: ate 1 and lived."}'],
+    ['POST', '/forget', '{}'],
+    ['POST', '/forget'],
     ['GET', '/lifelist'],
     ['GET', '/guide'],
     ['GET', '/guide?offset=20'],
@@ -74,7 +75,8 @@ test('every /api route answers an outage with 503 and a code to retry on', async
   assert.deepEqual(timed.map((line) => line.split(' ')[1]).sort(), [
     'call',
     'eat',
-    'share',
+    'forget',
+    'forget',
     'share',
     'start',
     'start',
@@ -89,19 +91,31 @@ test('every /api route refuses a body or a parameter that is not to the contract
     ['POST', '/sitting/start', '"start"'],
     ['POST', '/eat'],
     ['POST', '/eat', 'not json'],
-    ['POST', '/eat', '{"species":"3"}'],
-    ['POST', '/eat', '{"species":1440}'],
-    ['POST', '/eat', '{"species":3,"uid":"t2_someone"}'],
-    ['POST', '/call', '{"rule":"ring"}'],
+    ['POST', '/eat', '{"species":3}'],
+    ['POST', '/eat', '{"species":"3","day":1,"flush":1}'],
+    ['POST', '/eat', '{"species":1440,"day":1,"flush":1}'],
+    ['POST', '/eat', '{"species":3,"day":1,"flush":1,"uid":"t2_someone"}'],
+    ['POST', '/call', '{"rule":"ring","day":1,"flush":1}'],
     [
       'POST',
       '/call',
-      '{"rule":{"tier":1,"a":{"trait":"smell","value":0,"has":true}}}',
+      '{"rule":{"tier":1,"a":{"trait":"smell","value":0,"has":true}},"day":1,"flush":1}',
     ],
-    // A share takes no text at all: the server writes the line.
-    ['POST', '/share', '{"text":"Never again."}'],
+    // A share takes no text to post: the server writes the line, and only
+    // compares it with the one the page showed.
+    ['POST', '/share', '{"day":1,"text":"Never again."}'],
+    ['POST', '/share', '{"day":1}'],
+    ['POST', '/share', '{"day":1,"shown":""}'],
     ['POST', '/share', '{"text":""}'],
+    ['POST', '/share', '{}'],
+    ['POST', '/share'],
     ['POST', '/share', '"share"'],
+    ['POST', '/forget', '{"uid":"t2_someone"}'],
+    // Malformed JSON is refused before the game is asked anything, even
+    // where an empty body would do.
+    ['POST', '/sitting/start', '{'],
+    ['POST', '/share', '{'],
+    ['POST', '/forget', '{"'],
     ['GET', '/guide?offset=-1'],
     ['GET', '/guide?offset=many'],
     ['GET', '/guide/today'],
@@ -158,10 +172,23 @@ test('the internal routes answer what Reddit expects, even when they fail', asyn
 });
 
 test('the delete triggers read what they need and nothing else', () => {
+  // The author's own deletion (source USER, as a number or a name) and a
+  // removal by anyone else, or by nobody the trigger names.
   assert.deepEqual(
-    parsePostDelete({ type: 'PostDelete', postId: 't3_x', reason: 1 }),
-    { postId: 't3_x' }
+    parsePostDelete({ type: 'PostDelete', postId: 't3_x', source: 1 }),
+    { postId: 't3_x', byModerator: false }
   );
+  assert.deepEqual(parsePostDelete({ postId: 't3_x', source: 'USER' }), {
+    postId: 't3_x',
+    byModerator: false,
+  });
+  for (const source of [2, 3, 'MODERATOR', 'ADMIN', 0, undefined]) {
+    assert.deepEqual(
+      parsePostDelete({ postId: 't3_x', source, reason: 1 }),
+      { postId: 't3_x', byModerator: true },
+      String(source)
+    );
+  }
   assert.equal(parsePostDelete({ postId: 't1_x' }), null);
   assert.equal(parsePostDelete(null), null);
   assert.deepEqual(
@@ -170,13 +197,19 @@ test('the delete triggers read what they need and nothing else', () => {
       postId: 't3_p',
       parentId: 't1_b',
       author: { id: 't2_ann', name: 'ann' },
+      source: 1,
     }),
-    { commentId: 't1_a', parentId: 't1_b', authorId: 't2_ann' }
+    {
+      commentId: 't1_a',
+      parentId: 't1_b',
+      authorId: 't2_ann',
+      byModerator: false,
+    }
   );
   // No author, or one without an id: the game copes without it.
   assert.deepEqual(
-    parseCommentDelete({ commentId: 't1_a', parentId: 't3_p' }),
-    { commentId: 't1_a', parentId: 't3_p', authorId: null }
+    parseCommentDelete({ commentId: 't1_a', parentId: 't3_p', source: 3 }),
+    { commentId: 't1_a', parentId: 't3_p', authorId: null, byModerator: true }
   );
   assert.equal(parseCommentDelete({ commentId: 't3_a', parentId: 'x' }), null);
 });
@@ -208,6 +241,12 @@ test('devvit.json is valid and names every route that exists', () => {
     redis: true,
     reddit: { enable: true, asUser: ['SUBMIT_COMMENT'] },
   });
+  // Sharing is switched by two global settings, off by default.
+  assert.ok(isRecord(raw['settings']) && isRecord(raw['settings']['global']));
+  const global = raw['settings']['global'];
+  assert.ok(isRecord(global['shareMode']) && isRecord(global['shareTesters']));
+  assert.equal(global['shareMode']['defaultValue'], 'off');
+  assert.equal(global['shareTesters']['defaultValue'], '');
   // The template's leftovers are gone.
   assert.ok(!text.includes('example'));
   assert.equal(raw['forms'], undefined);

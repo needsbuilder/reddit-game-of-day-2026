@@ -46,3 +46,8 @@ test('names: old-timers plainly, players as u/name', () => {
   assert.equal(nameOf({ name: 'dampsocks' }), 'u/dampsocks');
   assert.equal(nameOf({ name: 'u/already' }), 'u/already');
 });
+
+test('a forager who took their name out is signed as such, never as u/', () => {
+  assert.equal(nameOf({ name: 'a forager' }), 'a forager');
+  assert.equal(nameOf({ name: 'bramblewick' }), 'u/bramblewick');
+});

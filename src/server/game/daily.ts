@@ -35,8 +35,12 @@
 // answered either way, so the moderators' menu can always go to it.
 //
 // A post or pinned comment deleted on Reddit is forgotten by the delete
-// triggers (deletions.ts), claims and all, so the next run makes it again
-// for today without looking for the deleted one first.
+// triggers (deletions.ts), claims and all. If the app itself deleted it (or
+// its author did), the next run makes it again for today without looking for
+// the deleted one first. If a moderator or an admin removed it, the day is
+// held (nopost, nocomment): no run makes it again by itself. Only the
+// moderators' menu ("Open today's patch") clears the hold and makes it on
+// purpose.
 
 import {
   PLATE_SIZE,
@@ -50,7 +54,7 @@ import { DAY, KEYS, dayTtlSeconds } from './keys.ts';
 import { lastOpened, loadPatch } from './patch.ts';
 import type { Deps, Patch } from './patch.ts';
 import { persist } from './persist.ts';
-import { sweepStrays } from './share.ts';
+import { sweepStrays, sweepUnsure } from './share.ts';
 import { weekdayName } from './state.ts';
 
 /** The pinned comment. Draft copy. */
@@ -132,11 +136,32 @@ const newPost = (patch: Patch, title: string) => {
 /** Where today stands after ensureToday. */
 export type Today = {
   day: number;
-  /** null while another run is in the middle of posting. */
+  /**
+   * null while another run is in the middle of posting, or while a
+   * moderator's removal holds the day (`held`).
+   */
   post: { id: string; url: string } | null;
   /** The pinned comment is up and stickied. */
   pinned: boolean;
+  /**
+   * A moderator or an admin removed today's post or its pinned comment, and
+   * this run made nothing again (only the moderators' menu does).
+   */
+  held: boolean;
+  /**
+   * What a moderator's menu tap lifted a removal's hold from, so the menu
+   * can say it was made again: 'post' (the post, and its pinned comment
+   * with it), 'comment', or null when nothing was held.
+   */
+  remade: 'post' | 'comment' | null;
 };
+
+/**
+ * Who asked for today: 'auto' (the cron jobs, the install trigger), or
+ * 'menu' (a moderator, from "Open today's patch"), which also clears a hold
+ * left by a moderator's removal and makes what is missing on purpose.
+ */
+export type Asker = 'auto' | 'menu';
 
 // The day's post: the one on record, or the one an earlier attempt made and
 // could not record, or a new one. null while it is in somebody's hands.
@@ -255,11 +280,22 @@ export const refreshExpiries = async (
  * with: once the post is known, a failure of the comment or the pin is
  * logged and answered as `pinned: false`.
  */
-export const ensureToday = async (deps: Deps, now: number): Promise<Today> => {
+export const ensureToday = async (
+  deps: Deps,
+  now: number,
+  asker: Asker = 'auto'
+): Promise<Today> => {
   const { store } = deps;
   const patch = await loadPatch(deps, now);
   const { day } = patch;
   const key = KEYS.day(day);
+  let remade: Today['remade'] = null;
+  if (asker === 'menu') {
+    // On purpose: whatever a moderator's removal held is made again.
+    if (patch.meta[DAY.postHeld] !== undefined) remade = 'post';
+    else if (patch.meta[DAY.commentHeld] !== undefined) remade = 'comment';
+    await store.hDel(key, [DAY.postHeld, DAY.commentHeld]);
+  }
 
   try {
     await refreshExpiries(deps, patch, now);
@@ -269,17 +305,32 @@ export const ensureToday = async (deps: Deps, now: number): Promise<Today> => {
     );
   }
   try {
-    await sweepStrays(deps);
+    await sweepStrays(deps, now);
   } catch (error) {
     console.error(
       `[daily] stray replies were not swept: ${describeError(error)}`
     );
   }
+  try {
+    await sweepUnsure(deps, now);
+  } catch (error) {
+    console.error(
+      `[daily] unconfirmed shares were not settled: ${describeError(error)}`
+    );
+  }
 
   // Read again: the claims must be judged on what is there now.
   const meta = await store.hGetAll(key);
+  if (meta[DAY.post] === undefined && meta[DAY.postHeld] !== undefined) {
+    return { day, post: null, pinned: false, held: true, remade };
+  }
   const post = await ensurePost(deps, patch, key, meta, now);
-  if (post === null) return { day, post: null, pinned: false };
+  if (post === null) {
+    return { day, post: null, pinned: false, held: false, remade };
+  }
+  if (meta[DAY.comment] === undefined && meta[DAY.commentHeld] !== undefined) {
+    return { day, post, pinned: false, held: true, remade };
+  }
 
   let pinned = false;
   try {
@@ -289,7 +340,7 @@ export const ensureToday = async (deps: Deps, now: number): Promise<Today> => {
       `[daily] day ${day} has its post but not yet its pinned comment: ${describeError(error)}`
     );
   }
-  return { day, post, pinned };
+  return { day, post, pinned, held: false, remade };
 };
 
 /**

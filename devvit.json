@@ -24,6 +24,22 @@
       "asUser": ["SUBMIT_COMMENT"]
     }
   },
+  "settings": {
+    "global": {
+      "shareMode": {
+        "type": "string",
+        "label": "Share replies: off, testers or everyone",
+        "helpText": "off: nobody can share (the default). testers: only the names in shareTesters. everyone: every player. Keep it off until Reddit has approved the app's user actions: before that, a reply asked for as the player is posted under the app's name for anyone but the developer.",
+        "defaultValue": "off"
+      },
+      "shareTesters": {
+        "type": "string",
+        "label": "Share testers",
+        "helpText": "Usernames who may share while shareMode is testers, comma-separated, with or without u/.",
+        "defaultValue": ""
+      }
+    }
+  },
   "menu": {
     "items": [
       {

@@ -8,6 +8,7 @@ import {
   parseEatRequest,
   parseGuest,
   parsePostCard,
+  parseForgetRequest,
   parseShareRequest,
   parseStartRequest,
 } from './api.ts';
@@ -64,22 +65,32 @@ test('request bodies are taken strictly', () => {
   assert.equal(parseStartRequest({ uid: 't2_someone' }), null);
   assert.equal(parseStartRequest('start'), null);
 
-  assert.deepEqual(parseEatRequest({ species: 12 }), {
+  // Every action names the day and flush of the sitting it was made from.
+  const at = { day: 3, flush: 2 };
+  assert.deepEqual(parseEatRequest({ species: 12, ...at }), {
     species: 12,
+    ...at,
     guest: null,
   });
-  assert.deepEqual(parseEatRequest({ species: 0, guest: '1.1.' }), {
+  assert.deepEqual(parseEatRequest({ species: 0, ...at, guest: '1.1.' }), {
     species: 0,
+    ...at,
     guest: '1.1.',
   });
   for (const bad of [
     {},
-    { species: '12' },
-    { species: 1440 },
-    { species: -1 },
-    { species: 1.5 },
+    { species: 12 },
+    { species: 12, day: 3 },
     { species: 12, flush: 1 },
-    { species: 12, guest: 'x'.repeat(65) },
+    { species: '12', ...at },
+    { species: 1440, ...at },
+    { species: -1, ...at },
+    { species: 1.5, ...at },
+    { species: 12, day: 0, flush: 1 },
+    { species: 12, day: 1, flush: 0 },
+    { species: 12, day: '1', flush: 1 },
+    { species: 12, ...at, uid: 't2_someone' },
+    { species: 12, ...at, guest: 'x'.repeat(65) },
     [12],
     null,
   ]) {
@@ -87,19 +98,34 @@ test('request bodies are taken strictly', () => {
   }
 
   const rule = { tier: 1, a: { trait: 'ring', value: 0, has: true } };
-  assert.deepEqual(parseCallRequest({ rule }), { rule });
-  assert.equal(parseCallRequest({ rule: { ...rule, tier: 2 } }), null);
-  assert.equal(parseCallRequest({ rule, guest: '1.1.' }), null);
-  assert.equal(parseCallRequest({ rule: 'ring' }), null);
+  assert.deepEqual(parseCallRequest({ rule, ...at }), { rule, ...at });
+  assert.equal(parseCallRequest({ rule }), null);
+  assert.equal(parseCallRequest({ rule: { ...rule, tier: 2 }, ...at }), null);
+  assert.equal(parseCallRequest({ rule, ...at, guest: '1.1.' }), null);
+  assert.equal(parseCallRequest({ rule: 'ring', ...at }), null);
+  assert.equal(parseCallRequest({ rule, day: 1.5, flush: 1 }), null);
   assert.equal(parseCallRequest(null), null);
 
-  // A share takes nothing: the server writes the line. Any text is refused.
-  assert.deepEqual(parseShareRequest(undefined), {});
-  assert.deepEqual(parseShareRequest(null), {});
-  assert.deepEqual(parseShareRequest({}), {});
-  assert.equal(parseShareRequest({ text: 'Never again.' }), null);
-  assert.equal(parseShareRequest({ line: 'forged' }), null);
+  // A share names its day and the line the page showed, which the server
+  // only compares: it writes the line itself.
+  const shown = 'Patch No. 4: ate 1 and lived, 5 points. Streak: 1 day.';
+  assert.deepEqual(parseShareRequest({ day: 4, shown }), { day: 4, shown });
+  assert.equal(parseShareRequest({ day: 4 }), null);
+  assert.equal(parseShareRequest(undefined), null);
+  assert.equal(parseShareRequest({}), null);
+  assert.equal(parseShareRequest({ day: 0, shown }), null);
+  assert.equal(parseShareRequest({ day: 4, shown: '' }), null);
+  assert.equal(parseShareRequest({ day: 4, shown: 'x'.repeat(201) }), null);
+  assert.equal(parseShareRequest({ day: 4, shown: 4 }), null);
+  assert.equal(parseShareRequest({ day: 4, shown, text: 'Hi.' }), null);
+  assert.equal(parseShareRequest({ day: 4, line: 'forged' }), null);
   assert.equal(parseShareRequest('text'), null);
+
+  // Forget takes nothing.
+  assert.deepEqual(parseForgetRequest(undefined), {});
+  assert.deepEqual(parseForgetRequest({}), {});
+  assert.equal(parseForgetRequest({ uid: 't2_someone' }), null);
+  assert.equal(parseForgetRequest('all'), null);
 });
 
 test("a post's card is read from its postData, and nothing else is", () => {
