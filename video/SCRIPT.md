@@ -135,6 +135,7 @@ Nothing is invented:
 
 1. **The Reddit captures are older and moderator-view.** The post in row 2 is Patch the Second (Monday the 7th), not the story's day. The voice says "Every day", which is true, and row 3 then shows today's card. The crops leave out the moderator box, the sidebar and the moderator buttons.
    - If r/ProbablyEdible is public by render time, run `tools/video/reddit-capture.ts` (see PLAN.md) for logged-out captures and use the same crops on those.
+     Done 2026-12-07: logged out on the phone web Reddit covers the new community with an "Unreviewed Content" sheet, so the film keeps the desktop crops above (see PLAN.md).
    - The reply in row 16 was posted by the developer's own test account through the game's real share flow. If that should not stand in for the community, crop row 16 down to the stickied comment alone (source y820-875).
 2. **Row 10 hides the tally grid on purpose.** B's Fig. 2 tag shows "stout stem: four eaten, four dead", and B then lives. That is real deduction, but the script cannot explain it in the time. The script also does not know what the second standing theory was, so it must not claim that B "ruled out stout stems".
 3. **The Canary is not A.** Row 12 shows u/saltmarsh_ian as The Canary on screen. The voice names only "Called it".

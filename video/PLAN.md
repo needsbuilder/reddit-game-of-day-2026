@@ -17,4 +17,6 @@ Judges may watch only this and read only the description, so every beat shows th
 
 Recapture for 48-54 once r/ProbablyEdible is public: `node tools/video/reddit-capture.ts --sub ProbablyEdible --post /r/ProbablyEdible/comments/<id>/<slug>/` writes logged-out, English, 390x844 at 3x captures to `footage/reddit-public/` (feed.png, post.png, thread.png and a 7 s feed-to-thread.mp4 at 30 fps). Logged out there is no moderator box. Add `--hide-ads` if Reddit puts a promoted post between the card and the comments.
 
+Outcome (2026-12-07, r/ProbablyEdible public): logged out on the phone web, Reddit draws an "Unreviewed Content" sheet ("View in the Reddit app to continue") over every page of the new community, so the phone captures are not usable. Logged out on desktop there is no sheet and no moderator tools. The second-cut film keeps its tight crops of the desktop captures (post card and the comment pair only, no moderator controls in frame), and the gallery's Reddit slide uses `node tools/brand/reddit-desktop.ts --sub ProbablyEdible --post <permalink>`, which writes `desk-feed.png` and `desk-thread.png` (logged out, 1440x900 at 2x, cut to the post column) into `footage/reddit-public/`.
+
 Rules: plain sentences, no em dashes, no app-style overlays (no rounded cards, no emoji, no glows). Captions stay inside the 1080p safe area and are readable on a phone.

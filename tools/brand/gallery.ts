@@ -11,7 +11,8 @@
 //
 // Also used: the Log's old-timer rows of the same day from the first capture
 // (video/footage/stills/log.png, tools/video/capture.ts) and screenshots of the
-// game running on Reddit (video/footage/reddit).
+// game running on Reddit as a logged-out visitor sees it
+// (video/footage/reddit-public, tools/brand/reddit-desktop.ts).
 //
 //   node tools/brand/gallery.ts [--out dist/gallery]
 
@@ -51,7 +52,7 @@ const fonts = resolve('public/fonts');
 const footage2 = resolve('video/footage2');
 const story = join(footage2, 'stills');
 const firstStills = resolve('video/footage/stills');
-const reddit = resolve('video/footage/reddit');
+const reddit = resolve('video/footage/reddit-public');
 
 const fileUrl = (path: string): string => {
   if (!existsSync(path)) throw new Error(`missing ${path}`);
@@ -218,8 +219,7 @@ type Words = {
 
 type Slide = Words & { name: string } & (
     | {
-        // words beside whole screenshots (the Reddit slide, kept as it was
-        // until it is recaptured logged out)
+        // words beside whole screenshots (the Reddit slide)
         kind: 'shots';
         images: readonly Shot[];
         stack?: boolean;
@@ -260,12 +260,10 @@ const SLIDES: readonly Slide[] = [
     kicker: 'On Reddit',
     caption: "It lives in the subreddit's feed. Theories go in the comments.",
     note: 'Patch No. 2: ate 1 and lived, 1 point. Streak: 1 day.',
-    // the feed's post column only (x 13-757, as in the film): its sidebar shows
-    // moderator tools and the subreddit's pre-launch settings
-    images: [
-      { path: join(reddit, 'feed.png'), crop: '0 321px 0 13px' },
-      join(reddit, 'thread.png'),
-    ],
+    // logged out on desktop, cut to the post column: the feed card under the
+    // banner, and the opened post down to the pinned comment and the one real
+    // score reply
+    images: [join(reddit, 'desk-feed.png'), join(reddit, 'desk-thread.png')],
     stack: true,
   },
   {
