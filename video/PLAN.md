@@ -15,4 +15,6 @@ Judges may watch only this and read only the description, so every beat shows th
 | 48-54 | It lives in the subreddit's feed. Theories go in the comments. | Real Reddit screenshots, 1:1: the post in r/ProbablyEdible's feed (banner, icon, card), a fade to Reddit's white, then the opened post at y 0 with the stickied theories comment and a Share reply. Note: "Theories go here." / "ate 1 and lived, 1 point." Both are 1x moderator-view captures; a 2x recapture from a member account, once the subreddit is public, would drop the "Get ready for visitors" box and let the beat end on the comments at 1:1. |
 | 54-59 | r/ProbablyEdible. Do not eat real mushrooms because of a Reddit game. | End card: account rendered, then the name. |
 
+Recapture for 48-54 once r/ProbablyEdible is public: `node tools/video/reddit-capture.ts --sub ProbablyEdible --post /r/ProbablyEdible/comments/<id>/<slug>/` writes logged-out, English, 390x844 at 3x captures to `footage/reddit-public/` (feed.png, post.png, thread.png and a 7 s feed-to-thread.mp4 at 30 fps). Logged out there is no moderator box. Add `--hide-ads` if Reddit puts a promoted post between the card and the comments.
+
 Rules: plain sentences, no em dashes, no app-style overlays (no rounded cards, no emoji, no glows). Captions stay inside the 1080p safe area and are readable on a phone.
