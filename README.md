@@ -63,7 +63,7 @@ The game keeps your Reddit user id, username, avatar address, and your bites, ca
 
 ## Credits and licences
 
-- **Code.** BSD-3-Clause.
+- **Code.** BSD-3-Clause, see [LICENSE](LICENSE).
 - **Fonts.** Both are under the SIL Open Font License 1.1 (licence files are in `public/fonts/`):
   - IM Fell English by Igino Marini
   - La Belle Aurore by Kimberly Geswein
