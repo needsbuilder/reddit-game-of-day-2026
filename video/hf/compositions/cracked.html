@@ -29,12 +29,12 @@
         background: #f0e8d5; }
       .win video { position: absolute; left: 0; top: 0; width: 436px; height: 944px; object-fit: cover; }
       </style>
-      <div id="root" data-composition-id="cracked" data-width="1920" data-height="1080" data-duration="6.6">
+      <div id="root" data-composition-id="cracked" data-width="1920" data-height="1080" data-duration="6.1">
         <div id="cracked-phone" class="phone">
           <div class="frame"></div>
           <div class="win">
-            <video id="cracked-a" class="clip" src="assets/footage/cracked.mp4" data-start="0" data-duration="4.0" data-media-start="0" data-track-index="1" muted playsinline></video>
-            <video id="cracked-b" class="clip" src="assets/footage/cracked.mp4" data-start="4.0" data-duration="2.6" data-media-start="5.6" data-track-index="2" muted playsinline></video>
+            <video id="cracked-a" class="clip" src="assets/footage/cracked.mp4" data-start="0" data-duration="3.5" data-media-start="0" data-track-index="1" muted playsinline></video>
+            <video id="cracked-b" class="clip" src="assets/footage/cracked.mp4" data-start="3.5" data-duration="2.6" data-media-start="5.6" data-track-index="2" muted playsinline></video>
           </div>
         </div>
         <div id="cracked-cap" class="cap">
@@ -76,12 +76,12 @@
         tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "sine.inOut" }, at);
 
         // a hard cut from the call's result. The page is still from 1.8 to 6.1 in the source, so the
-        // cut from 4.0 to 5.6 does not show; the Field Guide opens at 4.97 and is held 1.2 s.
+        // cut from 3.5 to 5.6 does not show; the Field Guide opens at 4.47 and is held 1.2 s.
         setIn(".cracked-ln", 0.65, 0.38);
         write(".cracked-nl", 2.8);          // the page's own line about the second flush
-        fadeOut("#cracked-cap", 5.85);
-        // the next page is the feed card, a different shape: this plate leaves
-        tl.to("#cracked-phone", { opacity: 0, duration: 0.4, ease: "sine.in" }, 6.2);
+        fadeOut("#cracked-cap", 5.35);
+        // the next page is the Reddit screenshots, a different shape: this plate leaves
+        tl.to("#cracked-phone", { opacity: 0, duration: 0.4, ease: "sine.in" }, 5.7);
         window.__timelines["cracked"] = tl;
       </script>
     </template>

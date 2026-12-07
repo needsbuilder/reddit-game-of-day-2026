@@ -97,6 +97,20 @@ def stills() -> None:
     cracked.crop((40, 700, 1150, 1560)).save(out / "fig-a-b.png", optimize=True)
 
 
+def reddit() -> None:
+    """The two real Reddit screenshots of beat 7, shown at 1:1 in a 744 px window.
+
+    The feed shot is cropped to the post column (the sidebar starts at x 760),
+    13 px in from the left so its feed card's left edge (x 20) sits where the
+    thread shot's card does (x 7). The cards differ in width (700 and 732 px),
+    so the film never lays one over the other: it fades through white.
+    """
+    src = FOOTAGE / "reddit"
+    out = ASSETS / "footage"
+    Image.open(src / "feed.png").convert("RGB").crop((13, 0, 757, 992)).save(out / "reddit-feed.png", optimize=True)
+    Image.open(src / "thread.png").convert("RGB").save(out / "reddit-thread.png", optimize=True)
+
+
 def main() -> None:
     for sub in ("fonts", "footage", "music", "stills"):
         (ASSETS / sub).mkdir(parents=True, exist_ok=True)
@@ -108,6 +122,7 @@ def main() -> None:
         scale_clip(name, PHONE)
     scale_clip("card", CARD)
     stills()
+    reddit()
     paper()
     print("assets written to", ASSETS)
 

@@ -1,7 +1,8 @@
 // Gallery images for the submission page (3:2, 1800x1200), made from real
 // screenshots of the game: the video's DPR 3 stills (video/footage/stills,
-// from tools/video/capture.ts) and the harness shots (dist/shots, from
-// tools/dev/shoot.ts). Nothing here is drawn by hand.
+// from tools/video/capture.ts), the harness shots (dist/shots, from
+// tools/dev/shoot.ts) and screenshots of the game running on Reddit
+// (video/footage/reddit). Nothing here is drawn by hand.
 //
 //   node tools/brand/gallery.ts [--out dist/gallery]
 
@@ -29,6 +30,7 @@ mkdirSync(outDir, { recursive: true });
 const fonts = resolve('public/fonts');
 const stills = resolve('video/footage/stills');
 const shots = resolve('dist/shots');
+const reddit = resolve('video/footage/reddit');
 
 const fileUrl = (path: string): string => {
   if (!existsSync(path)) throw new Error(`missing ${path}`);
@@ -57,6 +59,12 @@ const page = (body: string): string => `<!doctype html>
   .phone img{display:block;height:1000px;width:auto}
   .phones.two .phone img{height:960px}
   .card img{height:auto;width:780px}
+  .sheet.stack{flex-direction:column;justify-content:center;align-items:flex-start;gap:44px}
+  .sheet.stack .words{flex:none}
+  .sheet.stack .caption{font-size:56px;white-space:nowrap}
+  .sheet.stack .note{margin-top:14px}
+  .sheet.stack .phones{align-items:flex-start;margin-left:5px}
+  .sheet.stack .phone img{height:840px}
 </style></head><body>${body}</body></html>`;
 
 const shoot = (name: string, html: string): void => {
@@ -80,13 +88,19 @@ const shoot = (name: string, html: string): void => {
   console.log(`wrote ${pngPath}`);
 };
 
+// A screenshot, or a screenshot cropped with CSS object-view-box (top right
+// bottom left, in image px) so only part of the real capture is shown.
+type Shot = string | { path: string; crop: string };
+
 type Slide = {
   name: string;
   kicker: string;
   caption: string;
   note: string;
-  images: readonly string[];
+  images: readonly Shot[];
   card?: boolean;
+  // words above, images below: for wide screenshots that do not fit beside the words
+  stack?: boolean;
 };
 
 const SLIDES: readonly Slide[] = [
@@ -137,19 +151,36 @@ const SLIDES: readonly Slide[] = [
     note: 'None of these exist.',
     images: [join(shots, 'share-preview-390x844.png')],
   },
+  {
+    name: '7-reddit',
+    kicker: 'On Reddit',
+    caption: "It lives in the subreddit's feed. Theories go in the comments.",
+    note: 'Patch No. 2: ate 1 and lived, 1 point. Streak: 1 day.',
+    // the feed's post column only (x 13-757, as in the film): its sidebar shows
+    // moderator tools and the subreddit's pre-launch settings
+    images: [
+      { path: join(reddit, 'feed.png'), crop: '0 321px 0 13px' },
+      join(reddit, 'thread.png'),
+    ],
+    stack: true,
+  },
 ];
 
 for (const slide of SLIDES) {
   const two = slide.images.length > 1;
   const phones = slide.images
-    .map(
-      (path) =>
-        `<div class="phone${slide.card === true ? ' card' : ''}"><img alt="" src="${fileUrl(path)}"></div>`
-    )
+    .map((shot) => {
+      const path = typeof shot === 'string' ? shot : shot.path;
+      const crop =
+        typeof shot === 'string'
+          ? ''
+          : ` style="object-view-box:inset(${shot.crop})"`;
+      return `<div class="phone${slide.card === true ? ' card' : ''}"><img alt="" src="${fileUrl(path)}"${crop}></div>`;
+    })
     .join('');
   shoot(
     slide.name,
-    page(`<div class="sheet">
+    page(`<div class="sheet${slide.stack === true ? ' stack' : ''}">
       <div class="words">
         <div class="kicker">${slide.kicker}</div>
         <p class="caption"${slide.card === true ? ' style="font-size:118px;line-height:1"' : ''}>${slide.caption}</p>
