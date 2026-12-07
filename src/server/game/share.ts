@@ -470,14 +470,11 @@ const tryShare = async (
   });
   // Under the player's lock, so a plain write is a fair claim. The hash has
   // its expiry before the mark that names the player goes in.
-  try {
-    await touchDay(deps, patch, req.now);
-    await store.hSet(key, { [field]: `pending:${req.now}` });
-  } catch (error) {
-    // Nothing was asked of Reddit and nothing was claimed.
-    await crossOff(deps, patch.day, viewer.uid);
-    throw error;
-  }
+  // If this write throws, it may still have landed with its answer lost, so
+  // the note stays either way: the tick settles a claim it finds, and drops
+  // a note that has no claim behind it.
+  await touchDay(deps, patch, req.now);
+  await store.hSet(key, { [field]: `pending:${req.now}` });
 
   let reply: { id: string; author: string | null };
   try {

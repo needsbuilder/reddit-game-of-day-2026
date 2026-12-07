@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FAKE_APP_NAME } from '../reddit.fake.ts';
 import type { ViewerId } from '../reddit.ts';
+import type { Store } from '../store.ts';
 import { DAY, KEYS, SIT } from './keys.ts';
 import { parseShareSwitch, shareSwitchedOn } from './records.ts';
 import {
@@ -15,6 +16,7 @@ import {
   MINUTE,
   WEDNESDAY,
   createWorld,
+  gameOver,
   pick,
   player,
   reqOf,
@@ -377,4 +379,42 @@ test('a stray that will not delete is tried further apart, never dropped, and to
   world.clock.now += 12 * HOUR;
   await world.game.ensureToday(world.clock.now);
   assert.equal(world.store.peekHash(KEYS.strays)[stray.id], undefined);
+});
+
+test('a claim that lands but loses its answer keeps its note, and the tick settles it', async () => {
+  const world = await ready('ann');
+  const ann = player('ann');
+  let armed = true;
+  const store: Store = {
+    ...world.store,
+    hSet: async (key, fieldValues) => {
+      const written = await world.store.hSet(key, fieldValues);
+      const claim = Object.values(fieldValues).some((v) =>
+        v.startsWith('pending:')
+      );
+      if (armed && key === KEYS.sittings(1) && claim) {
+        armed = false;
+        throw new Error('the answer was lost');
+      }
+      return written;
+    },
+  };
+  await assert.rejects(gameOver(world, store).share(reqOf(world, ann)));
+  // The claim landed; the note that lets the tick settle it is still there.
+  assert.ok(
+    world.store
+      .peekHash(KEYS.sittings(1))
+      [SIT.share(ann.uid)]?.startsWith('pending:')
+  );
+  assert.ok(world.store.peekHash(KEYS.unsure)[`1:${ann.uid}`] !== undefined);
+  assert.equal(replies(world).length, 0);
+
+  world.clock.now += 30 * MINUTE;
+  await world.game.ensureToday(world.clock.now);
+  assert.equal(
+    world.store.peekHash(KEYS.sittings(1))[SIT.share(ann.uid)],
+    undefined
+  );
+  assert.equal((await world.game.share(reqOf(world, ann))).share.verdict, 'ok');
+  assert.equal(replies(world).length, 1);
 });
