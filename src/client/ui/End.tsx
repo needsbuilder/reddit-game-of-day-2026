@@ -34,11 +34,13 @@ export type ShareLine =
  */
 const SHARE_AGAIN = {
   failed: { line: 'The patch could not be reached.', tap: 'Try again' },
-  // Reddit answered the tap itself; a prompt waved away by accident is
-  // asked again only inside another real tap.
+  // Reddit answered the tap itself. Once a player has refused, Reddit keeps
+  // the refusal and does not ask again (canRunAsUser answers false at once
+  // until leave is given in the Reddit account's settings), so the line says
+  // where to give it and the tap simply tries again.
   'no-consent': {
-    line: 'Reddit has not given the game leave to post for you.',
-    tap: 'Ask again',
+    line: 'Reddit has not given the game leave to post for you. You can give it in your Reddit account settings.',
+    tap: 'Try again',
   },
 } as const;
 
@@ -222,7 +224,7 @@ export const EndCard = ({
   // and one still being posted or checked reads as in flight, never shared.
   const shareLine: ShareLine = shareHeld(account) ?? share;
   // Before any tap that can post, in print: the very line, and whose name
-  // it goes under (Share it, Try again, Ask again).
+  // it goes under (Share it, Try again).
   const preview =
     !account.guest &&
     shareTappable(shareLine) &&

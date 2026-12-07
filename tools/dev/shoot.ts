@@ -14,10 +14,19 @@ import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import type { Browser, Page } from 'puppeteer-core';
 import type { PatchState } from '../../src/shared/api.ts';
-import { chipLabel, parseRule, ruleKills, traitChips } from '../../src/shared/rules.ts';
+import {
+  chipLabel,
+  parseRule,
+  ruleKills,
+  traitChips,
+} from '../../src/shared/rules.ts';
 import type { Rule } from '../../src/shared/rules.ts';
 import { TRAITS } from '../../src/shared/species.ts';
-import { contradiction, linesOf, sameRule } from '../../src/client/view/model.ts';
+import {
+  contradiction,
+  linesOf,
+  sameRule,
+} from '../../src/client/view/model.ts';
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const arg = (name: string, fallback: string): string => {
@@ -26,9 +35,7 @@ const arg = (name: string, fallback: string): string => {
 };
 const BASE = arg('--base', 'http://localhost:5178');
 const OUT = resolve(arg('--out', 'dist/shots'));
-const ONLY = arg('--only', '')
-  .split(',')
-  .filter(Boolean);
+const ONLY = arg('--only', '').split(',').filter(Boolean);
 // --size 320x568 takes every chosen shot at that one size instead of its own.
 const SIZE = /^(\d+)x(\d+)$/.exec(arg('--size', ''));
 mkdirSync(OUT, { recursive: true });
@@ -49,13 +56,20 @@ const CARD: Size[] = [
 /** Ten hours on from the seeded 14:25: past 00:00 UTC, the next day. */
 const PAST_MIDNIGHT = 10 * 3_600_000;
 
-type Shot = { name: string; sizes: Size[]; run: (p: Page, who: string) => Promise<void> };
+type Shot = {
+  name: string;
+  sizes: Size[];
+  run: (p: Page, who: string) => Promise<void>;
+};
 
 /**
  * A page's own POST bodies, changed on the way out (the shot of a page that
  * shows a sitting the patch has moved on from). null sends it as it was.
  */
-const rewrites = new WeakMap<Page, (url: string, body: unknown) => object | null>();
+const rewrites = new WeakMap<
+  Page,
+  (url: string, body: unknown) => object | null
+>();
 
 let errors = 0;
 
@@ -64,7 +78,8 @@ const AVATAR = /^https:\/\/avatars\.invalid\/snoovatar\/([\w-]+)\.png$/;
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-const json = async (path: string): Promise<unknown> => (await fetch(BASE + path)).json();
+const json = async (path: string): Promise<unknown> =>
+  (await fetch(BASE + path)).json();
 
 const screen = async (p: Page, kind: string, timeout = 8000): Promise<void> => {
   await p.waitForSelector(`#app[data-screen="${kind}"]`, { timeout });
@@ -82,7 +97,10 @@ const isState = (x: unknown): x is PatchState =>
   isRecord(x) && isRecord(x['today']) && isRecord(x['flush']) && 'sitting' in x;
 
 const isFlushRules = (x: unknown): x is { flush: number; rule: Rule }[] =>
-  Array.isArray(x) && x.every((f) => isRecord(f) && typeof f['flush'] === 'number' && isRecord(f['rule']));
+  Array.isArray(x) &&
+  x.every(
+    (f) => isRecord(f) && typeof f['flush'] === 'number' && isRecord(f['rule'])
+  );
 
 /** The viewer's state, read from the page itself (same cookie). */
 const stateOf = async (p: Page): Promise<PatchState> => {
@@ -97,7 +115,11 @@ const stateOf = async (p: Page): Promise<PatchState> => {
   return state;
 };
 
-const ruleOf = async (day: number, flush: number, practice = false): Promise<Rule> => {
+const ruleOf = async (
+  day: number,
+  flush: number,
+  practice = false
+): Promise<Rule> => {
   const data = await json('/__dev/state');
   const days = isRecord(data) && isRecord(data['days']) ? data['days'] : {};
   if (practice) {
@@ -108,7 +130,9 @@ const ruleOf = async (day: number, flush: number, practice = false): Promise<Rul
     return parsed;
   }
   const list = days[String(day)];
-  const found = isFlushRules(list) ? list.find((f) => f.flush === flush) : undefined;
+  const found = isFlushRules(list)
+    ? list.find((f) => f.flush === flush)
+    : undefined;
   if (found === undefined) throw new Error('no such flush');
   return found.rule;
 };
@@ -120,7 +144,9 @@ const pickFig = async (p: Page, want: 'safe' | 'deadly'): Promise<number> => {
   if (sitting === null) throw new Error('no sitting');
   const rule = await ruleOf(state.today.day, sitting.flush, sitting.practice);
   const i = sitting.hand.findIndex(
-    (id) => !sitting.bites.some((b) => b.species === id) && ruleKills(rule, id) === (want === 'deadly')
+    (id) =>
+      !sitting.bites.some((b) => b.species === id) &&
+      ruleKills(rule, id) === (want === 'deadly')
   );
   if (i < 0) throw new Error(`no ${want} figure in the hand`);
   return i;
@@ -130,7 +156,10 @@ const figButton = (i: number) => `.plate-figs .fig:nth-child(${i + 1})`;
 
 /** From a first visit: past the cracked page, to the plate. */
 const toPlate = async (p: Page): Promise<void> => {
-  await p.waitForSelector('#app[data-screen="cracked"], #app[data-screen="plate"]', { timeout: 8000 });
+  await p.waitForSelector(
+    '#app[data-screen="cracked"], #app[data-screen="plate"]',
+    { timeout: 8000 }
+  );
   if ((await p.$('#app[data-screen="cracked"]')) !== null) {
     await click(p, 'Forage the');
   }
@@ -141,19 +170,31 @@ const eat = async (p: Page, want: 'safe' | 'deadly'): Promise<void> => {
   const i = await pickFig(p, want);
   await p.click(figButton(i));
   await click(p, 'Eat it');
-  await p.waitForSelector(`.stage--${want === 'safe' ? 'lived' : 'died'}`, { timeout: 8000 });
+  await p.waitForSelector(`.stage--${want === 'safe' ? 'lived' : 'died'}`, {
+    timeout: 8000,
+  });
   await sleep(1400);
 };
 
 /** Wait until the page says this, anywhere. */
-const waitText = async (p: Page, text: string, timeout = 5000): Promise<void> => {
-  await p.waitForFunction((t) => document.body.innerText.replace(/\s+/g, ' ').includes(t), { timeout }, text);
+const waitText = async (
+  p: Page,
+  text: string,
+  timeout = 5000
+): Promise<void> => {
+  await p.waitForFunction(
+    (t) => document.body.innerText.replace(/\s+/g, ' ').includes(t),
+    { timeout },
+    text
+  );
 };
 
 /** Reload the page and wait until it has landed somewhere. */
 const reload = async (p: Page): Promise<void> => {
   await p.reload({ waitUntil: 'domcontentloaded' });
-  await p.waitForSelector('#app:not([data-screen="loading"])', { timeout: 8000 });
+  await p.waitForSelector('#app:not([data-screen="loading"])', {
+    timeout: 8000,
+  });
 };
 
 /**
@@ -172,20 +213,30 @@ const wrongCall = async (p: Page): Promise<void> => {
     if (tier === 1) guesses.push({ tier: 1, a: a.literal });
     else
       for (const b of chips) {
-        if (a.literal.trait !== b.literal.trait) guesses.push({ tier, a: a.literal, b: b.literal });
+        if (a.literal.trait !== b.literal.trait)
+          guesses.push({ tier, a: a.literal, b: b.literal });
       }
   }
   for (const rule of guesses) {
     if (sameRule(rule, truth) || contradiction(lines, rule) !== null) continue;
-    const verdict: unknown = await p.evaluate(async (body) => {
-      const res = await fetch('/api/call', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body,
-      });
-      const data: unknown = await res.json();
-      return typeof data === 'object' && data !== null && 'call' in data ? data.call : null;
-    }, JSON.stringify({ rule, day: state.today.day, flush: state.sitting?.flush ?? state.flush.flush }));
+    const verdict: unknown = await p.evaluate(
+      async (body) => {
+        const res = await fetch('/api/call', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        });
+        const data: unknown = await res.json();
+        return typeof data === 'object' && data !== null && 'call' in data
+          ? data.call
+          : null;
+      },
+      JSON.stringify({
+        rule,
+        day: state.today.day,
+        flush: state.sitting?.flush ?? state.flush.flush,
+      })
+    );
     if (isRecord(verdict) && verdict['verdict'] === 'ok') {
       await reload(p);
       return;
@@ -226,11 +277,17 @@ const refutedGuess = (state: PatchState): Rule | null => {
 };
 
 const SHOTS: Shot[] = [
-  { name: 'inline', sizes: CARD, run: async (p) => void (await p.waitForSelector('.tally .num', { timeout: 8000 })) },
+  {
+    name: 'inline',
+    sizes: CARD,
+    run: async (p) =>
+      void (await p.waitForSelector('.tally .num', { timeout: 8000 })),
+  },
   {
     name: 'inline-old',
     sizes: CARD,
-    run: async (p) => void (await p.waitForSelector('.card-result', { timeout: 8000 })),
+    run: async (p) =>
+      void (await p.waitForSelector('.card-result', { timeout: 8000 })),
   },
   {
     name: 'loading',
@@ -463,8 +520,10 @@ const SHOTS: Shot[] = [
     run: async (p) => {
       await screen(p, 'end');
       await sleep(300);
-      if ((await p.$('.end-share-preview')) !== null) throw new Error('the share line is shown while sharing is off');
-      if ((await p.$('button::-p-text(Share this)')) !== null) throw new Error('Share is offered while sharing is off');
+      if ((await p.$('.end-share-preview')) !== null)
+        throw new Error('the share line is shown while sharing is off');
+      if ((await p.$('button::-p-text(Share this)')) !== null)
+        throw new Error('Share is offered while sharing is off');
     },
   },
   {
@@ -493,7 +552,11 @@ const SHOTS: Shot[] = [
       await p.evaluate(() => {
         const devvit: unknown = Reflect.get(globalThis, 'devvit');
         if (typeof devvit === 'object' && devvit !== null) {
-          Reflect.set(devvit, 'appPermissionState', { requestedScopes: [], grantedScopes: [], consentStatus: 0 });
+          Reflect.set(devvit, 'appPermissionState', {
+            requestedScopes: [],
+            grantedScopes: [],
+            consentStatus: 0,
+          });
         }
       });
       const shares: string[] = [];
@@ -504,8 +567,9 @@ const SHOTS: Shot[] = [
       await waitText(p, 'has not given the game leave', 5000);
       if (shares.length > 0) throw new Error('a share was sent without leave');
       // Asking again is a tap of its own, with the line still in print.
-      await p.waitForSelector('button::-p-text(Ask again)', { timeout: 5000 });
-      if ((await p.$('.end-share-preview')) === null) throw new Error('Ask again is offered without the line it would post');
+      await p.waitForSelector('button::-p-text(Try again)', { timeout: 5000 });
+      if ((await p.$('.end-share-preview')) === null)
+        throw new Error('Try again is offered without the line it would post');
     },
   },
   {
@@ -519,7 +583,8 @@ const SHOTS: Shot[] = [
       await json('/__dev/fail?n=1');
       await click(p, 'Share it');
       await p.waitForSelector('button::-p-text(Try again)', { timeout: 12000 });
-      if ((await p.$('.end-share-preview')) === null) throw new Error('Try again is offered without the line it would post');
+      if ((await p.$('.end-share-preview')) === null)
+        throw new Error('Try again is offered without the line it would post');
     },
   },
   {
@@ -533,14 +598,23 @@ const SHOTS: Shot[] = [
       await p.waitForSelector('.end-share-preview', { timeout: 5000 });
       rewrites.set(p, (url, body) => {
         if (!url.endsWith('/api/share') || !isRecord(body)) return null;
-        return { ...body, shown: 'Patch No. 7: ate 9 and lived, 45 points. Streak: 1 day.' };
+        return {
+          ...body,
+          shown: 'Patch No. 7: ate 9 and lived, 45 points. Streak: 1 day.',
+        };
       });
       await click(p, 'Share it');
       await waitText(p, 'The patch had moved on', 8000);
       await p.waitForSelector('.end-share-preview', { timeout: 5000 });
       const posted = await json('/__dev/state');
-      if (isRecord(posted) && Array.isArray(posted['replies']) && posted['replies'].length > 0) {
-        throw new Error('a share was posted from a line the server no longer writes');
+      if (
+        isRecord(posted) &&
+        Array.isArray(posted['replies']) &&
+        posted['replies'].length > 0
+      ) {
+        throw new Error(
+          'a share was posted from a line the server no longer writes'
+        );
       }
     },
   },
@@ -558,7 +632,11 @@ const SHOTS: Shot[] = [
       await screen(p, 'past', 12000);
       await p.waitForSelector('.past-page', { timeout: 8000 });
       const posted = await json('/__dev/state');
-      if (isRecord(posted) && Array.isArray(posted['replies']) && posted['replies'].length > 0) {
+      if (
+        isRecord(posted) &&
+        Array.isArray(posted['replies']) &&
+        posted['replies'].length > 0
+      ) {
         throw new Error('a stale share was posted');
       }
     },
@@ -605,8 +683,11 @@ const SHOTS: Shot[] = [
       await click(p, 'Strike it out');
       await waitText(p, 'Done.', 8000);
       const state = await stateOf(p);
-      const mine = linesOf(state.flush).filter((l) => !('oldTimer' in l.who) && l.who.name === 'bramblewick');
-      if (mine.length > 0) throw new Error('the Log still signs the forgotten name');
+      const mine = linesOf(state.flush).filter(
+        (l) => !('oldTimer' in l.who) && l.who.name === 'bramblewick'
+      );
+      if (mine.length > 0)
+        throw new Error('the Log still signs the forgotten name');
     },
   },
   {
@@ -658,15 +739,20 @@ const SHOTS: Shot[] = [
       await click(p, 'Eat another');
       await screen(p, 'plate');
       await json(`/__dev/clock?advance=${PAST_MIDNIGHT}`);
-      const before = await p.evaluate(() => window.localStorage.getItem('pe:guest'));
+      const before = await p.evaluate(() =>
+        window.localStorage.getItem('pe:guest')
+      );
       // Its sitting is gone now (the token is of yesterday): any uneaten one.
       await p.click('.plate-figs .fig:not([disabled])');
       await click(p, 'Eat it');
       await screen(p, 'past', 12000);
       await click(p, 'Forage today');
       await screen(p, 'plate', 12000);
-      const after = await p.evaluate(() => window.localStorage.getItem('pe:guest'));
-      if (after === before) throw new Error(`the stale guest token was kept (${before})`);
+      const after = await p.evaluate(() =>
+        window.localStorage.getItem('pe:guest')
+      );
+      if (after === before)
+        throw new Error(`the stale guest token was kept (${before})`);
     },
   },
   {
@@ -684,7 +770,8 @@ const SHOTS: Shot[] = [
       await click(p, 'Sign and call it');
       await screen(p, 'end');
       const cracked = await json('/__dev/crack');
-      if (!isRecord(cracked) || cracked['ok'] !== true) throw new Error('the flush did not crack');
+      if (!isRecord(cracked) || cracked['ok'] !== true)
+        throw new Error('the flush did not crack');
       await reload(p);
       await screen(p, 'end');
       await waitText(p, 'theories standing', 5000);
@@ -701,7 +788,9 @@ const SHOTS: Shot[] = [
       await screen(p, 'plate');
       await wrongCall(p);
       await screen(p, 'end');
-      await p.waitForSelector('.obs--wrong.obs--you .obs-remark', { timeout: 5000 });
+      await p.waitForSelector('.obs--wrong.obs--you .obs-remark', {
+        timeout: 5000,
+      });
     },
   },
   {
@@ -712,7 +801,8 @@ const SHOTS: Shot[] = [
     run: async (p, who) => {
       await toPlate(p);
       const done = await json(`/__dev/crack?by=${who}`);
-      if (!isRecord(done) || done['ok'] !== true) throw new Error('no bite of this hand could crack it');
+      if (!isRecord(done) || done['ok'] !== true)
+        throw new Error('no bite of this hand could crack it');
       await reload(p);
       await waitText(p, 'Your tasting cracked', 8000);
     },
@@ -723,14 +813,20 @@ const SHOTS: Shot[] = [
     run: async (p, who) => {
       await toPlate(p);
       const done = await json(`/__dev/crack?by=${who}`);
-      if (!isRecord(done) || done['ok'] !== true) throw new Error('no bite of this hand could crack it');
+      if (!isRecord(done) || done['ok'] !== true)
+        throw new Error('no bite of this hand could crack it');
       await reload(p);
-      if ((await p.$('#app[data-screen="plate"]')) !== null) await click(p, 'Stop here');
+      if ((await p.$('#app[data-screen="plate"]')) !== null)
+        await click(p, 'Stop here');
       await screen(p, 'end');
       await waitText(p, 'Your tasting cracked the flush', 5000);
     },
   },
-  { name: 'past', sizes: [PHONE, [900, 640]], run: async (p) => void (await p.waitForSelector('.past-page')) },
+  {
+    name: 'past',
+    sizes: [PHONE, [900, 640]],
+    run: async (p) => void (await p.waitForSelector('.past-page')),
+  },
   {
     // Reddit's longest name (20 characters): the signature loses its tail,
     // never the whole of itself, and "called it" is never cut.
@@ -758,12 +854,20 @@ const SHOTS: Shot[] = [
 ];
 
 /** Where each shot starts: which page, as whom, and what the world does first. */
-const START: Record<string, { path: string; as: string | null; before?: string; expect?: RegExp }> = {
+const START: Record<
+  string,
+  { path: string; as: string | null; before?: string; expect?: RegExp }
+> = {
   inline: { path: '/splash.html', as: 'reader' },
   'inline-old': { path: '/splash.html?post=old', as: 'reader' },
   loading: { path: '/game.html', as: null, before: '/__dev/slow?ms=6000' },
   // The 503s it asked for are the point of the shot, not errors.
-  retry: { path: '/game.html', as: null, before: '/__dev/fail?n=4', expect: /\/api\/patch/ },
+  retry: {
+    path: '/game.html',
+    as: null,
+    before: '/__dev/fail?n=4',
+    expect: /\/api\/patch/,
+  },
   done: { path: '/game.html', as: 'bramblewick' },
   lifelist: { path: '/game.html', as: 'bramblewick' },
   fieldguide: { path: '/game.html', as: 'bramblewick' },
@@ -772,13 +876,25 @@ const START: Record<string, { path: string; as: string | null; before?: string; 
   guest: { path: '/game.html', as: 'guest' },
   'guest-end': { path: '/game.html', as: 'guest' },
   'midnight-guest': { path: '/game.html', as: 'guest' },
-  'share-not-as-you': { path: '/game.html', as: 'bramblewick', before: '/__dev/share-as-app?on=1' },
+  'share-not-as-you': {
+    path: '/game.html',
+    as: 'bramblewick',
+    before: '/__dev/share-as-app?on=1',
+  },
   'share-preview': { path: '/game.html', as: 'bramblewick' },
-  'share-hidden': { path: '/game.html', as: 'bramblewick', before: '/__dev/share-mode?mode=off' },
+  'share-hidden': {
+    path: '/game.html',
+    as: 'bramblewick',
+    before: '/__dev/share-mode?mode=off',
+  },
   'share-off': { path: '/game.html', as: 'bramblewick' },
   'share-no-consent': { path: '/game.html', as: 'bramblewick' },
   'stale-share': { path: '/game.html', as: 'bramblewick' },
-  'share-failed': { path: '/game.html', as: 'bramblewick', expect: /\/api\/share/ },
+  'share-failed': {
+    path: '/game.html',
+    as: 'bramblewick',
+    expect: /\/api\/share/,
+  },
   'stale-share-line': { path: '/game.html', as: 'bramblewick' },
   'forget-ask': { path: '/game.html', as: 'bramblewick' },
   'forget-done': { path: '/game.html', as: 'bramblewick' },
@@ -800,7 +916,9 @@ const audit = (p: Page): Promise<string[]> =>
     const out: string[] = [];
     const vw = window.innerWidth;
     if (document.documentElement.scrollWidth > vw + 1) {
-      out.push(`page is ${document.documentElement.scrollWidth}px wide in a ${vw}px viewport`);
+      out.push(
+        `page is ${document.documentElement.scrollWidth}px wide in a ${vw}px viewport`
+      );
     }
     const name = (el: Element) =>
       `${el.tagName.toLowerCase()}.${[...el.classList].join('.')} "${(el.textContent ?? '').trim().slice(0, 24)}"`;
@@ -808,7 +926,10 @@ const audit = (p: Page): Promise<string[]> =>
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
       if (getComputedStyle(el).visibility === 'hidden') continue;
-      if (r.height < 43.5 || r.width < 43.5) out.push(`small target ${Math.round(r.width)}x${Math.round(r.height)}: ${name(el)}`);
+      if (r.height < 43.5 || r.width < 43.5)
+        out.push(
+          `small target ${Math.round(r.width)}x${Math.round(r.height)}: ${name(el)}`
+        );
       // The whole target must take a tap: probe inside each edge, where the
       // button is fully in view of every box that clips it.
       if (el.disabled) continue;
@@ -824,39 +945,59 @@ const audit = (p: Page): Promise<string[]> =>
           right: Math.min(view.right, ar.right),
         };
       }
-      const inView = r.top >= view.top - 0.5 && r.bottom <= view.bottom + 0.5 && r.left >= view.left - 0.5 && r.right <= view.right + 0.5;
+      const inView =
+        r.top >= view.top - 0.5 &&
+        r.bottom <= view.bottom + 0.5 &&
+        r.left >= view.left - 0.5 &&
+        r.right <= view.right + 0.5;
       if (!inView) {
-        const partly = r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right;
+        const partly =
+          r.bottom > view.top &&
+          r.top < view.bottom &&
+          r.right > view.left &&
+          r.left < view.right;
         // Cut by its own row's clip, not by a list scrolled past it.
         const scroller = el.closest('.log-rows, .list, .past, .call, .endcard');
-        if (partly && scroller === null) out.push(`target cut to view: ${name(el)}`);
+        if (partly && scroller === null)
+          out.push(`target cut to view: ${name(el)}`);
         continue;
       }
       const cx = (r.left + r.right) / 2;
       for (const y of [r.top + 4, r.bottom - 4]) {
         const hit = document.elementFromPoint(cx, y);
         if (hit === null || (hit !== el && !el.contains(hit))) {
-          out.push(`hit area clipped at ${Math.round(y - r.top)}px of ${Math.round(r.height)}: ${name(el)}`);
+          out.push(
+            `hit area clipped at ${Math.round(y - r.top)}px of ${Math.round(r.height)}: ${name(el)}`
+          );
           break;
         }
       }
     }
     // Pages the reference fits on one screen: nothing scrolls inside them.
-    for (const el of document.querySelectorAll<HTMLElement>('.endcard, .page--cracked .guide')) {
+    for (const el of document.querySelectorAll<HTMLElement>(
+      '.endcard, .page--cracked .guide'
+    )) {
       if (el.scrollHeight > el.clientHeight + 1) {
-        out.push(`${name(el).split(' ')[0]} scrolls inside itself: ${el.scrollHeight} in ${el.clientHeight}px`);
+        out.push(
+          `${name(el).split(' ')[0]} scrolls inside itself: ${el.scrollHeight} in ${el.clientHeight}px`
+        );
       }
     }
     // A Log on screen keeps room for a couple of rows.
     for (const el of document.querySelectorAll<HTMLElement>('.log-rows')) {
       const r = el.getBoundingClientRect();
-      if (r.height > 0 && r.height < 75) out.push(`the Log is squeezed to ${Math.round(r.height)}px`);
+      if (r.height > 0 && r.height < 75)
+        out.push(`the Log is squeezed to ${Math.round(r.height)}px`);
     }
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT
+    );
     const seen = new Set<Element>();
     for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
       const el = n.parentElement;
-      if (el === null || seen.has(el) || (n.textContent ?? '').trim() === '') continue;
+      if (el === null || seen.has(el) || (n.textContent ?? '').trim() === '')
+        continue;
       seen.add(el);
       if (el.closest('.sr, .sorts') !== null) continue;
       const r = el.getBoundingClientRect();
@@ -864,12 +1005,17 @@ const audit = (p: Page): Promise<string[]> =>
       const cs = getComputedStyle(el);
       const px = parseFloat(cs.fontSize);
       const hand = /Aurore/.test(cs.fontFamily);
-      if (px < (hand ? 17 : 15) - 0.01) out.push(`${hand ? 'hand' : 'print'} at ${px}px: ${name(el)}`);
+      if (px < (hand ? 17 : 15) - 0.01)
+        out.push(`${hand ? 'hand' : 'print'} at ${px}px: ${name(el)}`);
     }
     return out;
   });
 
-const shoot = async (browser: Browser, shot: Shot, [w, h]: Size): Promise<void> => {
+const shoot = async (
+  browser: Browser,
+  shot: Shot,
+  [w, h]: Size
+): Promise<void> => {
   await json('/__dev/reset');
   const start = START[shot.name] ?? { path: '/game.html', as: null };
   if (start.before !== undefined) await json(start.before);
@@ -883,7 +1029,9 @@ const shoot = async (browser: Browser, shot: Shot, [w, h]: Size): Promise<void> 
     // host that never resolves); every other failure counts.
     if (AVATAR.test(m.location().url ?? '')) return;
     if (start.expect?.test(m.location().url ?? '') === true) return;
-    messages.push(`${m.text()}${m.location().url === undefined ? '' : ` (${m.location().url})`}`);
+    messages.push(
+      `${m.text()}${m.location().url === undefined ? '' : ` (${m.location().url})`}`
+    );
   });
   page.on('pageerror', (e) => messages.push(String(e)));
   await page.setViewport({ width: w, height: h, deviceScaleFactor: 2 });
@@ -902,27 +1050,38 @@ const shoot = async (browser: Browser, shot: Shot, [w, h]: Size): Promise<void> 
           changed = null;
         }
       }
-      void request.continue(changed === null ? {} : { postData: JSON.stringify(changed) });
+      void request.continue(
+        changed === null ? {} : { postData: JSON.stringify(changed) }
+      );
       return;
     }
     void fetch(`${BASE}/__dev/avatar/${avatar[1]}.svg`)
       .then((res) => res.text())
-      .then((body) => request.respond({ status: 200, contentType: 'image/svg+xml', body }));
+      .then((body) =>
+        request.respond({ status: 200, contentType: 'image/svg+xml', body })
+      );
   });
   const sep = start.path.includes('?') ? '&' : '?';
   const label = `${shot.name}-${w}x${h}`;
   try {
-    await page.goto(`${BASE}${start.path}${sep}as=${who}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${BASE}${start.path}${sep}as=${who}`, {
+      waitUntil: 'domcontentloaded',
+    });
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await shot.run(page, who);
     await sleep(250);
     await page.screenshot({ path: join(OUT, `${label}.png`) });
     console.log(`shot ${label}`);
-    for (const problem of await audit(page)) console.log(`  audit (${label}): ${problem}`);
+    for (const problem of await audit(page))
+      console.log(`  audit (${label}): ${problem}`);
   } catch (error) {
     errors += 1;
-    await page.screenshot({ path: join(OUT, `${label}-FAILED.png`) }).catch(() => undefined);
-    console.log(`FAILED ${label}: ${error instanceof Error ? error.message : String(error)}`);
+    await page
+      .screenshot({ path: join(OUT, `${label}-FAILED.png`) })
+      .catch(() => undefined);
+    console.log(
+      `FAILED ${label}: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
   for (const m of messages) console.log(`  console error (${label}): ${m}`);
   errors += messages.length;
@@ -941,11 +1100,14 @@ const browser = await puppeteer.launch({
 try {
   for (const shot of SHOTS) {
     if (ONLY.length > 0 && !ONLY.includes(shot.name)) continue;
-    const sizes: Size[] = SIZE === null ? shot.sizes : [[Number(SIZE[1]), Number(SIZE[2])]];
+    const sizes: Size[] =
+      SIZE === null ? shot.sizes : [[Number(SIZE[1]), Number(SIZE[2])]];
     for (const size of sizes) await shoot(browser, shot, size);
   }
 } finally {
   await browser.close();
 }
-console.log(`${errors === 0 ? 'done' : `done with ${errors} problem(s)`}; shots in ${OUT}`);
+console.log(
+  `${errors === 0 ? 'done' : `done with ${errors} problem(s)`}; shots in ${OUT}`
+);
 process.exitCode = errors === 0 ? 0 : 1;

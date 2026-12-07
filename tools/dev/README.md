@@ -130,7 +130,7 @@ also at 360x640 or 900x640). Then the states around the edges:
 | `share-preview` | before the tap: the exact line Share would post, its figures in a plain lining face, and "as u/name, under the pinned comment" |
 | `share-hidden` | sharing switched off for this viewer: no Share and no line (the shot fails if either shows) |
 | `share-off` | switched off between the page's read and the tap: the server answers `off`, nothing is posted |
-| `share-no-consent` | Reddit has not given the game leave to post for the player: nothing is sent (the shot fails if a share request goes out), and Ask again is offered with the line still printed |
+| `share-no-consent` | Reddit has not given the game leave to post for the player: nothing is sent (the shot fails if a share request goes out), the line says leave can be given in the Reddit account settings, and Try again is offered with the line still printed |
 | `share-failed` | the share could not reach the patch: Try again is offered, with the line and the name still printed above it (the shot fails if they are not) |
 | `stale-share-line` | the page's share names a line the server no longer writes (the shooter changes `shown` on its way out, as when another window ate since): refused as stale, nothing posted, the account lands again with the line as it stands |
 | `stale-share` | the account left open over midnight, then Share: refused as stale, nothing posted, and the page lands on what a first visit sees |
